@@ -1,17 +1,22 @@
+"use client";
 import Link from "next/link";
+import { signOut } from "next-auth/react";
 import { AlertTriangle } from "lucide-react";
 
-export default function ErrorPanel({ message, title = "Couldn't load this page" }: { message: string; title?: string }) {
-  const auth = /sign in|session expired/i.test(message);
-  const settings = /settings/i.test(message);
+export default function ErrorPanel({ message, title = "This page couldn't load" }: { message: string; title?: string }) {
+  const other = /team list|isn't allowed|can't open the main Drive folder/i.test(message);
+  const auth = other || /sign in|session expired/i.test(message);
+  const settings = !auth && /settings|setup/i.test(message);
   return (
-    <div className="mx-auto mt-16 max-w-md rounded-2xl border border-red-200 bg-white p-6 text-center shadow-sm">
-      <AlertTriangle className="mx-auto text-red-500" />
-      <h1 className="mt-2 text-lg font-semibold text-slate-900">{title}</h1>
-      <p className="mt-1 text-sm text-slate-600">{message}</p>
-      <Link href={auth ? "/login" : settings ? "/settings" : "/"} className="mt-4 inline-block rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
-        {auth ? "Sign in again" : settings ? "Open Settings" : "Try again"}
-      </Link>
+    <div className="mx-auto max-w-md px-4 py-16">
+      <div className="card p-6 text-center">
+        <AlertTriangle className="mx-auto text-red-500" />
+        <h1 className="mt-2 text-lg font-black text-ink">{other ? "You don't have access yet" : title}</h1>
+        <p className="mt-1 break-words text-sm text-ink2">{message}</p>
+        {auth
+          ? <button onClick={() => signOut({ callbackUrl: "/login" })} className="btn-primary mt-4">{other ? "Use another account" : "Sign in again"}</button>
+          : <Link href={settings ? "/settings" : "/"} className="btn-primary mt-4">{settings ? "Open Setup" : "Back to Overview"}</Link>}
+      </div>
     </div>
   );
 }

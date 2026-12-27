@@ -13,5 +13,5 @@ export const ALLOWED_EMAILS = (process.env.ALLOWED_EMAILS ?? "")
 export const SHEET_URL = SHEET_ID ? `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit` : "#";
 
 export class HttpError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }

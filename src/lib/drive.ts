@@ -147,12 +147,34 @@ export async function isInside(token: string, id: string, root: string): Promise
   return false;
 }
 
-export async function shareWith(token: string, id: string, email: string) {
+/* ---------- who can open a file or folder ---------- */
+export interface Permission { id: string; type: "user" | "group" | "domain" | "anyone"; role: string; emailAddress?: string; displayName?: string; deleted?: boolean }
+
+export async function listPermissions(token: string, id: string): Promise<Permission[]> {
+  const out: Permission[] = [];
+  let page = "";
+  do {
+    const r = await gjson<{ permissions: Permission[]; nextPageToken?: string }>(token, `${API}/files/${id}/permissions?supportsAllDrives=true&pageSize=100&fields=nextPageToken,permissions(id,type,role,emailAddress,displayName,deleted)${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
+    out.push(...r.permissions.filter((p) => !p.deleted));
+    page = r.nextPageToken ?? "";
+  } while (page);
+  return out;
+}
+
+export async function shareWith(token: string, id: string, email: string, role: "reader" | "writer" = "reader") {
   await gjson(token, `${API}/files/${id}/permissions?supportsAllDrives=true&sendNotificationEmail=false`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role: "reader", type: "user", emailAddress: email }),
+    body: JSON.stringify({ role, type: "user", emailAddress: email }),
   });
 }
+
+export async function removePermission(token: string, id: string, permissionId: string) {
+  const res = await gfetch(token, `${API}/files/${id}/permissions/${permissionId}?supportsAllDrives=true`, { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw await toError(res);
+}
+
+export const ownedByMe = async (token: string, id: string): Promise<boolean> =>
+  !!(await gjson<{ ownedByMe?: boolean }>(token, `${API}/files/${id}?supportsAllDrives=true&fields=ownedByMe`)).ownedByMe;
 
 /* tiny JSON file store (used for app settings so it works on Vercel without a database) */
 export async function readJsonFile<T>(token: string, parent: string, name: string): Promise<{ id: string; data: T } | null> {

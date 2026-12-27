@@ -1,4 +1,5 @@
-import { nameScore, type Cell, type CellOp, type Grid } from "./tracker";
+import type { Cell, CellOp, Grid } from "./tracker";
+import { breakKind, isPlaceholderName, splitTag, type BreakKind } from "./accounts";
 import type { Merge } from "./sheets";
 import { AUDIT_SUGGESTIONS, MONTHLY_SUGGESTIONS, suggestFor } from "./audit-map";
 import { sanitize as clean } from "./naming";
@@ -52,7 +53,7 @@ export const findEmails = (g: Grid): string[] => {
 export type DateType = "approved" | "realized" | "finished";
 export interface QSlotDef { id: string; rows: number[]; criteria: string[]; requirement: string; format: string }
 export interface QBlockDef { code: string; dateType: DateType; slots: QSlotDef[] }
-export interface QEp { key: string; name: string; col: number; host?: string; dates: Record<DateType, Date | null> }
+export interface QEp { key: string; name: string; col: number; host?: string; id?: string; approved: Date | null; brk?: BreakKind; dates: Record<DateType, Date | null> }
 export interface QParsed { blocks: QBlockDef[]; eps: QEp[] }
 
 export function parseQuarterly(grid: Grid, merges: Merge[]): QParsed {
@@ -62,15 +63,16 @@ export function parseQuarterly(grid: Grid, merges: Merge[]): QParsed {
   for (let r = 0; r < Math.min(grid.length, 40); r++) if (/^ep name$/i.test(txtRaw(grid, r, 1))) { hr = r; break; }
   if (hr < 0) throw new Error("Quarterly audit tab: couldn't find the 'EP Name' row. Is this the right tab?");
   const rowOf = (re: RegExp) => { for (let r = hr; r < Math.min(grid.length, hr + 20); r++) if (re.test(txtRaw(grid, r, 1))) return r; return -1; };
-  const rA = rowOf(/^approved date/i), rR = rowOf(/^realized date/i), rF = rowOf(/^finished date/i), rH = rowOf(/^host entity/i);
+  const rA = rowOf(/^approved date/i), rR = rowOf(/^realized date/i), rF = rowOf(/^finished date/i), rH = rowOf(/^host entity/i), rI = rowOf(/^ep id/i);
   const used = new Set<string>();
   const eps: QEp[] = [];
   for (let c = 2; c < (grid[hr]?.length ?? 0); c++) {
     const name = txtRaw(grid, hr, c);
-    if (!name) continue;
+    if (!name || isPlaceholderName(name)) continue;
     let key = slugKey(name); while (used.has(key)) key += "-2"; used.add(key);
     eps.push({
-      key, name, col: c, host: rH >= 0 ? txtRaw(grid, rH, c) : undefined,
+      key, name, col: c, host: rH >= 0 ? txtRaw(grid, rH, c) : undefined, id: rI >= 0 ? txtRaw(grid, rI, c) || undefined : undefined,
+      approved: rA >= 0 ? cellDate(grid[rA]?.[c] ?? null) : null, brk: breakKind(splitTag(name).tag),
       dates: { approved: rA >= 0 ? cellDate(grid[rA]?.[c] ?? null) : null, realized: rR >= 0 ? cellDate(grid[rR]?.[c] ?? null) : null, finished: rF >= 0 ? cellDate(grid[rF]?.[c] ?? null) : null },
     });
   }
@@ -100,14 +102,17 @@ export function parseQuarterly(grid: Grid, merges: Merge[]): QParsed {
   return { blocks, eps };
 }
 
-export type SlotStatus = "filled" | "partial" | "deferred" | "missing";
+/** "na" = the auditor wrote N/A next to it, so nothing has to be handed in. */
+export type SlotStatus = "filled" | "partial" | "deferred" | "missing" | "na";
+/** "notneeded" = the EP went on break before this phase. */
+export type Phase = "due" | "later" | "earlier" | "notneeded";
 export interface SlotView {
   id: string; label: string; criteria: string[]; requirement: string; format: string; mode: "copy" | "link";
   status: SlotStatus; link?: string; text?: string; auditor?: string; folderName: string; suggest: string[]; sharedLink?: string;
 }
-export interface BlockView { code: string; dateType: DateType; date?: string; phase: "due" | "later" | "earlier"; tag?: string; slots: SlotView[]; filled: number; total: number }
+export interface BlockView { code: string; dateType: DateType; date?: string; phase: Phase; tag?: string; slots: SlotView[]; filled: number; total: number }
 export interface QEpView {
-  key: string; name: string; host?: string; inAudit: boolean;
+  key: string; name: string; host?: string; inAudit: boolean; brk?: BreakKind;
   dates: Record<DateType, string | undefined>; blocks: BlockView[]; filled: number; total: number;
 }
 
@@ -118,30 +123,41 @@ export function phaseOf(d: Date | null, w: AuditWindow): "due" | "later" | "earl
   return s < w.start ? "earlier" : s > w.end ? "later" : "due";
 }
 
+/**
+ * How far an EP on break still has to be documented:
+ *  - Break APD: everything up to approval. Realization and finish documents are not needed.
+ *  - Break RE (or a break without a type): realization documents too. Finish documents are not needed.
+ * Gaps are acceptable for EPs on break, so the app never shows them as a problem.
+ */
+export const neededOnBreak = (brk: BreakKind | undefined, t: DateType) => !brk || (brk === "apd" ? t === "approved" : t !== "finished");
+export const phaseFor = (ep: QEp, t: DateType, w: AuditWindow): Phase => (neededOnBreak(ep.brk, t) ? phaseOf(ep.dates[t], w) : "notneeded");
+
 export function buildQuarterlyEp(p: QParsed, grid: Grid, ep: QEp, w: AuditWindow): QEpView {
   const inAudit = (["approved", "realized", "finished"] as DateType[]).some((t) => inWin(ep.dates[t], w));
   let filled = 0, total = 0;
   const blocks: BlockView[] = p.blocks.map((b) => {
-    const d = ep.dates[b.dateType], phase = phaseOf(d, w);
+    const d = ep.dates[b.dateType], phase = phaseFor(ep, b.dateType, w);
     const tag = phase === "due" ? MONTHS[d!.getUTCMonth()] : undefined;
     const slots: SlotView[] = b.slots.map((s) => {
       const cells = s.rows.map((r) => grid[r]?.[ep.col] ?? null);
       const linked = cells.filter((c) => c?.l).length;
       const first = cells[0];
       const text = (first?.v ?? "").trim();
-      const status: SlotStatus = linked === cells.length ? "filled" : linked > 0 ? "partial" : /next quarter/i.test(text) ? "deferred" : "missing";
+      const auditor = txtRaw(grid, s.rows[0], ep.col + 1) || undefined;
+      const status: SlotStatus = linked === cells.length ? "filled" : linked > 0 ? "partial" : /next quarter/i.test(text) ? "deferred" : /^n\s*\/?\s*a$/i.test(auditor ?? "") ? "na" : "missing";
       const title = s.requirement.replace(/\s+/g, " ");
       return {
         id: s.id, label: title, criteria: s.criteria, requirement: s.requirement, format: s.format, mode: "copy" as const,
-        status, link: first?.l, text, auditor: txtRaw(grid, s.rows[0], ep.col + 1) || undefined,
+        status, link: first?.l, text, auditor,
         folderName: clean(`${b.code} - ${title}`.slice(0, 70)), suggest: suggestFor(AUDIT_SUGGESTIONS, `${s.requirement} ${s.criteria.join(" ")}`),
       };
     });
     const f = slots.filter((s) => s.status === "filled").length;
-    if (phase === "due" && inAudit) { filled += f; total += slots.length; }
-    return { code: b.code, dateType: b.dateType, date: iso(d), phase, tag, slots, filled: f, total: slots.length };
+    const need = slots.filter((s) => s.status !== "na").length;
+    if (phase === "due" && inAudit) { filled += f; total += need; }
+    return { code: b.code, dateType: b.dateType, date: iso(d), phase, tag, slots, filled: f, total: need };
   });
-  return { key: ep.key, name: ep.name, host: ep.host, inAudit, dates: { approved: iso(ep.dates.approved), realized: iso(ep.dates.realized), finished: iso(ep.dates.finished) }, blocks, filled, total };
+  return { key: ep.key, name: ep.name, host: ep.host, inAudit, brk: ep.brk, dates: { approved: iso(ep.dates.approved), realized: iso(ep.dates.realized), finished: iso(ep.dates.finished) }, blocks, filled, total };
 }
 
 export const planQFill = (p: QParsed, ep: QEp, slotId: string, tag: string, url: string): CellOp[] => {
@@ -153,7 +169,7 @@ export const planQFill = (p: QParsed, ep: QEp, slotId: string, tag: string, url:
 export function planQDefer(p: QParsed, grid: Grid, ep: QEp, w: AuditWindow): CellOp[] {
   const ops: CellOp[] = [];
   for (const b of p.blocks) {
-    if (phaseOf(ep.dates[b.dateType], w) !== "later") continue;
+    if (phaseFor(ep, b.dateType, w) !== "later") continue;
     for (const s of b.slots) for (const row of s.rows) {
       const c = grid[row]?.[ep.col];
       if (!c?.v && !c?.l) ops.push({ tab: "real", row, col: ep.col, kind: "text", text: "Next Quarter" });
@@ -164,7 +180,7 @@ export function planQDefer(p: QParsed, grid: Grid, ep: QEp, w: AuditWindow): Cel
 
 /* ===================== Monthly / APD report (EP rows x document columns) ===================== */
 export interface MCol { col: number; header: string; kind: "doc" | "date"; note?: string; mode: "copy" | "link" }
-export interface MRow { row: number; key: string; name: string; product: string; month?: string }
+export interface MRow { row: number; key: string; name: string; product: string; month?: string; id?: string; approved: Date | null; tag?: string }
 export interface MParsed { cols: MCol[]; rows: MRow[] }
 
 const META = /^(status|apd month|product|ep name|ep id|op name|op id|host entity|sending entity|open date|apd date|re date|fi date)$/i;
@@ -176,6 +192,7 @@ export function parseMonthly(grid: Grid): MParsed {
   if (hr < 0) throw new Error("Monthly report tab: couldn't find the 'EP Name' header row. Is this the right tab?");
   const colOf = (re: RegExp) => { for (let c = 0; c < (grid[hr]?.length ?? 0); c++) if (re.test(txtRaw(grid, hr, c))) return c; return -1; };
   const cProduct = colOf(/^product$/i), cMonth = colOf(/^apd month$/i);
+  const cId = colOf(/^ep id$/i), cApd = colOf(/^apd date$/i), cStatus = colOf(/^status$/i);
   const cols: MCol[] = [];
   for (let c = 0; c < (grid[hr]?.length ?? 0); c++) {
     const h = txtRaw(grid, hr, c);
@@ -187,9 +204,11 @@ export function parseMonthly(grid: Grid): MParsed {
   const used = new Set<string>();
   for (let r = hr + 1; r < grid.length; r++) {
     const name = txtRaw(grid, r, nameCol);
-    if (!name) continue;
-    let key = slugKey(name); while (used.has(key)) key += "-2"; used.add(key);
-    rows.push({ row: r, key, name, product: cProduct >= 0 ? txtRaw(grid, r, cProduct) : "", month: cMonth >= 0 ? txtRaw(grid, r, cMonth) : undefined });
+    if (!name || isPlaceholderName(name)) continue;
+    let key = `m-${slugKey(name)}`; while (used.has(key)) key += "-2"; used.add(key);
+    rows.push({ row: r, key, name, product: cProduct >= 0 ? txtRaw(grid, r, cProduct) : "", month: cMonth >= 0 ? txtRaw(grid, r, cMonth) : undefined,
+      id: cId >= 0 ? txtRaw(grid, r, cId) || undefined : undefined, approved: cApd >= 0 ? cellDate(grid[r]?.[cApd] ?? null) : null,
+      tag: splitTag(name).tag ?? (cStatus >= 0 && breakKind(txtRaw(grid, r, cStatus)) ? txtRaw(grid, r, cStatus) : undefined) });
   }
   return { cols, rows };
 }
@@ -227,10 +246,4 @@ export function buildMonthlyEp(p: MParsed, grid: Grid, row: MRow): MEpView {
 export const planMFill = (p: MParsed, slotId: string, url: string): CellOp[] => {
   const m = /^m(\d+):(\d+)$/.exec(slotId);
   return m && p.cols.some((c) => c.col === +m[2]) ? [{ tab: "real", row: +m[1], col: +m[2], kind: "link", text: "here", url }] : [];
-};
-
-export const matchName = <T extends { name: string }>(name: string, list: T[]): T | null => {
-  let best: T | null = null, bs = 0;
-  for (const x of list) { const s = nameScore(name, x.name); if (s > bs) { bs = s; best = x; } }
-  return bs >= 0.6 ? best : null;
 };

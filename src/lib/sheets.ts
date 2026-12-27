@@ -68,7 +68,7 @@ export async function readSheets(token: string, sheetId: string, realPrefix: str
   const [r, p] = await readTabs(token, sheetId, [
     { prefix: realPrefix, range: "A1:AZ120" }, { prefix: prepPrefix, range: "A1:AZ80" },
   ]);
-  if (!r) throw new HttpError(500, `No tab starting with "${realPrefix}" (realization) in this tracker. Check the product's tab prefix in Settings.`);
+  if (!r) throw new HttpError(500, `No tab starting with "${realPrefix}" (realization) in this tracker. Check the product's tab prefix in Setup.`);
   return { real: r.grid, prep: p?.grid ?? [], ids: { real: r.sheetId, prep: p?.sheetId ?? -1 } as SheetIds };
 }
 

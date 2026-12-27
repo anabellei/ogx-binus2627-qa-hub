@@ -3,20 +3,24 @@ import { getConfig, patchAudit, type AuditCfg } from "./appconfig";
 import { demoAudit, applyToGrid } from "./demo";
 import { norm } from "./catalog";
 import {
-  MONTHS, buildMonthlyEp, buildQuarterlyEp, findEmails, matchName, parseMonthly, parseQuarterly, phaseOf,
+  MONTHS, buildMonthlyEp, buildQuarterlyEp, findEmails, parseMonthly, parseQuarterly,
   planMFill, planQDefer, planQFill, windowFor,
-  type AuditWindow, type MEpView, type MParsed, type QEpView, type QParsed,
+  type AuditWindow, type MEpView, type MParsed, type MRow, type QEp, type QEpView, type QParsed,
 } from "./audit";
+import { breakKind, pairAccounts, splitTag, type BreakKind } from "./accounts";
 import { readTabs, sheetIdFromUrl, writeOps, type Tab } from "./sheets";
 import * as drive from "./drive";
 import { shortNames, sanitize } from "./naming";
-import { computeEps, type CellOp } from "./tracker";
-import { load, productCtx, epFolder, type ProductCtx } from "./service";
+import { computeEps, type CellOp, type ParsedEp } from "./tracker";
+import { load, productCtx, findEpFolder, type Loaded, type ProductCtx } from "./service";
 
 export interface AuditEnv {
   audit: AuditCfg; pc: ProductCtx; w: AuditWindow; ecb: string[];
   q: { tab: Tab | null; parsed: QParsed | null; sheetId: string; error?: string };
   m: { tab: Tab | null; parsed: MParsed | null; sheetId: string; error?: string };
+  tracker: Loaded | null;
+  /** Which monthly row / tracker EP belongs to which audit account. Always one-to-one. */
+  monthlyOf: Map<QEp, MRow>; trackerOf: Map<QEp | MRow, ParsedEp>; monthlyOnly: MRow[];
 }
 
 const inProduct = (rowProduct: string, label: string) => !rowProduct || norm(rowProduct).includes(norm(label));
@@ -24,30 +28,32 @@ const inProduct = (rowProduct: string, label: string) => !rowProduct || norm(row
 export async function loadAudit(token: string, auditId: string, productKey?: string | null): Promise<AuditEnv> {
   const cfg = await getConfig(token);
   const audit = cfg.audits.find((a) => a.id === auditId);
-  if (!audit) throw new HttpError(404, "That audit setup doesn't exist. Open Audit → Settings.");
+  if (!audit) throw new HttpError(404, "That audit setup doesn't exist. Open Audit → Setup.");
   const pc = await productCtx(token, productKey);
-  const env: AuditEnv = { audit, pc, w: windowFor(audit.year, audit.quarter), ecb: audit.ecbEmails, q: { tab: null, parsed: null, sheetId: "" }, m: { tab: null, parsed: null, sheetId: "" } };
+  const env: AuditEnv = { audit, pc, w: windowFor(audit.year, audit.quarter), ecb: audit.ecbEmails, q: { tab: null, parsed: null, sheetId: "" }, m: { tab: null, parsed: null, sheetId: "" }, tracker: null, monthlyOf: new Map(), trackerOf: new Map(), monthlyOnly: [] };
 
   if (DEMO) {
     const d = demoAudit();
     const qt = d.q[pc.cfg.key] ?? d.q.gv;
     env.q = { tab: { title: "demo", sheetId: 1, grid: qt.grid, merges: qt.merges }, parsed: parseQuarterly(qt.grid, qt.merges), sheetId: "demo" };
     env.m = { tab: { title: "demo", sheetId: 2, grid: d.m.grid, merges: [] }, parsed: parseMonthly(d.m.grid), sheetId: "demo" };
-    return env;
+    env.tracker = await load(token, pc);
+    return link(env);
   }
 
   const attempt = async (url: string, what: string, specs: { prefix: string; range: string }[]) => {
     const id = sheetIdFromUrl(url);
-    if (!id) throw new Error(`No ${what} link yet. Add it in Audit → Settings.`);
+    if (!id) throw new Error(`No ${what} link yet. Add it in Audit → Setup.`);
     const tabs = await readTabs(token, id, specs);
     return { id, tabs };
   };
   await Promise.all([
+    load(token, pc).then((l) => { env.tracker = l; }).catch(() => { /* tracker problems shouldn't block the audit */ }),
     (async () => {
       try {
         const r = await attempt(audit.quarterlyUrl, "quarterly audit sheet", [{ prefix: pc.cfg.auditTab, range: "A1:CZ150" }, { prefix: "prologue", range: "A1:H40" }]);
         env.q.sheetId = r.id;
-        if (!r.tabs[0]) throw new Error(`The quarterly audit sheet has no tab starting with "${pc.cfg.auditTab}". Set the product's audit tab in Settings.`);
+        if (!r.tabs[0]) throw new Error(`The quarterly audit sheet has no tab starting with "${pc.cfg.auditTab}". Set the product's audit tab in Setup.`);
         env.q.tab = r.tabs[0]; env.q.parsed = parseQuarterly(r.tabs[0].grid, r.tabs[0].merges);
         if (!env.ecb.length && r.tabs[1]) env.ecb = findEmails(r.tabs[1].grid).filter((e) => /ecb/i.test(e));
       } catch (e) { env.q.error = (e as Error).message; }
@@ -61,12 +67,26 @@ export async function loadAudit(token: string, auditId: string, productKey?: str
       } catch (e) { env.m.error = (e as Error).message; }
     })(),
   ]);
+  return link(env);
+}
+
+/** Line the three sheets up, one account to one account. */
+function link(env: AuditEnv): AuditEnv {
+  const qs = env.q.parsed?.eps ?? [];
+  const ms = (env.m.parsed?.rows ?? []).filter((x) => inProduct(x.product, env.pc.cfg.label));
+  env.monthlyOf = pairAccounts(qs, ms);
+  const taken = new Set(env.monthlyOf.values());
+  env.monthlyOnly = ms.filter((r) => !taken.has(r));
+  const teps = (env.tracker?.parsed.eps ?? []).map((e) => ({ name: e.name, tag: e.breakTag, ep: e }));
+  for (const [a, t] of pairAccounts<QEp | MRow, (typeof teps)[number]>([...qs, ...env.monthlyOnly], teps)) env.trackerOf.set(a, t.ep);
+  // "[BREAK] Name" without a type: the tracker often knows whether it was APD or RE.
+  for (const e of qs) if (e.brk === "unknown") e.brk = breakKind(env.trackerOf.get(e)?.breakTag) ?? "unknown";
   return env;
 }
 
 /* ---------- overview (all EPs) ---------- */
 export interface OverviewRow {
-  key: string; name: string;
+  key: string; name: string; brk?: BreakKind;
   q?: { inAudit: boolean; filled: number; total: number; blocks: { code: string; phase: string; tag?: string; filled: number; total: number }[] };
   m?: { filled: number; total: number; datesFilled: number; datesTotal: number };
 }
@@ -77,27 +97,25 @@ export interface AuditOverview {
 export async function overview(token: string, auditId: string, productKey?: string | null): Promise<AuditOverview> {
   const env = await loadAudit(token, auditId, productKey);
   const rows: OverviewRow[] = [];
+  const monthly = (r: MRow) => {
+    const v = buildMonthlyEp(env.m.parsed!, env.m.tab!.grid, r);
+    return { filled: v.filled, total: v.total, datesFilled: v.datesFilled, datesTotal: v.datesTotal };
+  };
   if (env.q.parsed && env.q.tab) {
     for (const ep of env.q.parsed.eps) {
       const v = buildQuarterlyEp(env.q.parsed, env.q.tab.grid, ep, env.w);
-      rows.push({ key: ep.key, name: ep.name, q: { inAudit: v.inAudit, filled: v.filled, total: v.total, blocks: v.blocks.map((b) => ({ code: b.code, phase: b.phase, tag: b.tag, filled: b.filled, total: b.total })) } });
+      const mRow = env.monthlyOf.get(ep);
+      rows.push({ key: ep.key, name: splitTag(ep.name).name, brk: ep.brk, m: mRow && monthly(mRow), q: { inAudit: v.inAudit, filled: v.filled, total: v.total, blocks: v.blocks.map((b) => ({ code: b.code, phase: b.phase, tag: b.tag, filled: b.filled, total: b.total })) } });
     }
   }
-  if (env.m.parsed && env.m.tab) {
-    for (const r of env.m.parsed.rows.filter((x) => inProduct(x.product, env.pc.cfg.label))) {
-      const v = buildMonthlyEp(env.m.parsed, env.m.tab.grid, r);
-      const mm = { filled: v.filled, total: v.total, datesFilled: v.datesFilled, datesTotal: v.datesTotal };
-      const hit = matchName(r.name, rows);
-      if (hit) hit.m = mm; else rows.push({ key: r.key, name: r.name, m: mm });
-    }
-  }
+  if (env.m.parsed && env.m.tab) for (const r of env.monthlyOnly) rows.push({ key: r.key, name: splitTag(r.name).name, brk: breakKind(r.tag), m: monthly(r) });
   return { audit: env.audit, window: env.w, product: env.pc.cfg.label, errors: { q: env.q.error, m: env.m.error }, rows };
 }
 
 /* ---------- one EP ---------- */
 export interface SourceItem { key: string; label: string; link: string; stage: string }
 export interface AuditEpDetail {
-  audit: AuditCfg; window: AuditWindow; product: string; name: string; key: string; submitted: boolean;
+  audit: AuditCfg; window: AuditWindow; product: string; name: string; key: string; brk?: BreakKind; submitted: boolean;
   q: QEpView | null; m: MEpView | null; errors: { q?: string; m?: string };
   sources: SourceItem[]; trackerMatched: boolean; ecb: string[];
 }
@@ -105,21 +123,18 @@ export interface AuditEpDetail {
 export async function epDetail(token: string, auditId: string, productKey: string | null | undefined, epKey: string, env?: AuditEnv): Promise<AuditEpDetail> {
   env ??= await loadAudit(token, auditId, productKey);
   const qEp = env.q.parsed?.eps.find((e) => e.key === epKey) ?? null;
-  const mRow = env.m.parsed?.rows.find((r) => r.key === epKey) ?? (qEp && env.m.parsed ? matchName(qEp.name, env.m.parsed.rows.filter((x) => inProduct(x.product, env.pc.cfg.label))) : null);
+  const mRow = (qEp ? env.monthlyOf.get(qEp) : env.monthlyOnly.find((r) => r.key === epKey)) ?? null;
   const name = qEp?.name ?? mRow?.name;
   if (!name) throw new HttpError(404, "That EP isn't in the audit sheet.");
 
   // tracker EP -> source files for suggestions
   let sources: SourceItem[] = [], trackerMatched = false;
-  try {
-    const l = await load(token, env.pc);
-    const tEp = matchName(name, l.parsed.eps);
-    if (tEp) {
-      trackerMatched = true;
-      const view = computeEps(l.parsed, l.real, l.prep).find((e) => e.key === tEp.key)!;
-      sources = l.parsed.items.filter((i) => view.states[i.key]?.link).map((i) => ({ key: i.key, label: i.label.trim(), link: view.states[i.key].link!, stage: i.standard }));
-    }
-  } catch { /* tracker problems shouldn't block the audit page */ }
+  const l = env.tracker, tEp = env.trackerOf.get((qEp ?? mRow)!);
+  if (l && tEp) {
+    trackerMatched = true;
+    const view = computeEps(l.parsed, l.real, l.prep).find((e) => e.key === tEp.key)!;
+    sources = l.parsed.items.filter((i) => view.states[i.key]?.link).map((i) => ({ key: i.key, label: i.label.trim(), link: view.states[i.key].link!, stage: i.standard }));
+  }
   const byNorm = new Map(sources.map((s) => [norm(s.label), s.key]));
   const toKeys = (n: string[]) => n.map((x) => byNorm.get(x)).filter(Boolean) as string[];
 
@@ -127,7 +142,7 @@ export async function epDetail(token: string, auditId: string, productKey: strin
   q?.blocks.forEach((b) => b.slots.forEach((s) => { s.suggest = toKeys(s.suggest); }));
   const m = mRow && env.m.parsed && env.m.tab ? buildMonthlyEp(env.m.parsed, env.m.tab.grid, mRow) : null;
   m?.slots.forEach((s) => { s.suggest = toKeys(s.suggest); if (/tracker/i.test(s.label) && !s.sharedLink && !DEMO) s.sharedLink = `https://docs.google.com/spreadsheets/d/${env!.pc.sheetId}/edit`; });
-  return { audit: env.audit, window: env.w, product: env.pc.cfg.label, name, key: epKey, submitted: !!env.audit.submitted, q, m, errors: { q: env.q.error, m: env.m.error }, sources, trackerMatched, ecb: env.ecb };
+  return { audit: env.audit, window: env.w, product: env.pc.cfg.label, name, key: epKey, brk: qEp?.brk ?? breakKind(mRow?.tag), submitted: !!env.audit.submitted, q, m, errors: { q: env.q.error, m: env.m.error }, sources, trackerMatched, ecb: env.ecb };
 }
 
 /* ---------- writing ---------- */
@@ -142,8 +157,8 @@ const auditFolder = async (token: string, a: AuditCfg) => {
   let base = ROOT_FOLDER_ID;
   if (a.folderUrl) {
     base = drive.driveIdFromUrl(a.folderUrl);
-    if (!base) throw new HttpError(400, "The audit folder link in Settings isn't a valid Drive folder link.");
-    await drive.getMeta(token, base).catch(() => { throw new HttpError(400, "Can't open the audit folder from Settings. Check the link and that you have edit access."); });
+    if (!base) throw new HttpError(400, "The audit folder link in Setup isn't a valid Drive folder link.");
+    await drive.getMeta(token, base).catch(() => { throw new HttpError(400, "Can't open the audit folder from Setup. Check the link and that you have edit access."); });
   }
   return drive.ensurePath(token, base, ["Audit", sanitize(a.label)]);
 };
@@ -172,7 +187,7 @@ export async function fillSlot(token: string, inp: FillInput): Promise<AuditEpDe
     link = `https://drive.google.com/drive/folders/DEMO-${slot.id}`;
   } else {
     const dest = await drive.ensurePath(token, await auditFolder(token, env.audit), [sanitize(env.pc.cfg.label), sanitize(detail.name), slot.folderName]);
-    const prefix = `${shortNames([detail.name])[0]}_`;
+    const prefix = `${shortNames([splitTag(detail.name).name])[0]}${detail.brk ? "-Break" : ""}_`;
     const files: drive.DriveFile[] = [];
     const budget = { left: 150 };
     for (const u of urls) {
@@ -212,8 +227,8 @@ export async function shareAudit(token: string, auditId: string) {
   const cfg = await getConfig(token);
   const audit = cfg.audits.find((a) => a.id === auditId);
   if (!audit) throw new HttpError(404, "Audit not found.");
-  let emails = audit.ecbEmails;
-  if (!emails.length) throw new HttpError(400, "No ECB emails set. Add them in Audit → Settings first.");
+  const emails = audit.ecbEmails;
+  if (!emails.length) throw new HttpError(400, "No ECB emails set. Add them in Audit → Setup first.");
   if (DEMO) return { emails, folderUrl: "#", failed: [] as string[] };
   const folder = await auditFolder(token, audit);
   const failed: string[] = [];
@@ -237,10 +252,8 @@ export async function browse(token: string, product: string | null | undefined, 
     ] };
   }
   const pc = await productCtx(token, product);
-  const l = await load(token, pc);
-  const tEp = matchName(epName, l.parsed.eps);
-  if (!tEp) throw new HttpError(404, "This EP isn't in the tracker, so their Drive folder can't be located. Paste a link instead.");
-  const root = await epFolder(token, pc, tEp);
+  const root = (await findEpFolder(token, pc, splitTag(epName), false)).id;
+  if (!root) throw new HttpError(404, "No Drive folder with this EP's name was found. Paste a link instead.");
   const cur = folderId || root;
   if (cur !== root && !(await drive.isInside(token, cur, root))) throw new HttpError(403, "That folder isn't inside this EP's folder.");
   const crumbs: { id: string; name: string }[] = [];
@@ -254,4 +267,3 @@ export async function browse(token: string, product: string | null | undefined, 
   const items = (await drive.listChildren(token, cur)).map((f) => ({ id: f.id, name: f.name, folder: f.mimeType === drive.FOLDER_MIME, link: f.webViewLink ?? (f.mimeType === drive.FOLDER_MIME ? drive.folderUrl(f.id) : `https://drive.google.com/file/d/${f.id}/view`) }));
   return { folderId: cur, crumbs, items };
 }
-export { phaseOf };

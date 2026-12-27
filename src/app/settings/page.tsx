@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   try {
-    const { token } = await getCtx();
-    return <SettingsForm initial={await getConfig(token, true)} demo={DEMO} />;
-  } catch (e) { return <ErrorPanel message={(e as Error).message} title="Couldn't load settings" />; }
+    const { token, isAdmin } = await getCtx();
+    return <SettingsForm initial={await getConfig(token, true)} demo={DEMO} canEdit={isAdmin} />;
+  } catch (e) { return <ErrorPanel message={(e as Error).message} title="Couldn't load Setup" />; }
 }

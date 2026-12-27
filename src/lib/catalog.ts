@@ -4,12 +4,18 @@
  */
 export const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-/** Items that take several files. Each gets its own sub-folder. Matched with "starts with". */
-export const MULTI_FILE_PREFIXES = [
-  "opsagenda", "ldainference", "expsettinginference", "flightticket", "ipsagenda",
-  "expsettingemail", "alignmentspace", "agendafordswop", "checkpointproof",
-  "testimonial", "documentationduring", "assistedphoto", "pickupphoto",
-];
+/** Editable in the app: Setup -> Document rules. These are only the starting values. */
+export interface Rules {
+  optional: string[]; // never counted as missing
+  multi: string[]; // accept several files (each gets its own sub-folder). Matched with "starts with".
+}
+export const DEFAULT_RULES: Rules = {
+  optional: ["Volunteer working timeline", "Letter for University", "Letter from University"],
+  multi: [
+    "OPS Agenda", "LDA Inference", "EXP Setting Inference", "Flight Ticket", "IPS Agenda", "EXP Setting Email", "Alignment Space",
+    "Agenda for DSWOP", "Check Point Proof", "Testimonial", "Documentation During", "Assisted Photo", "Pick Up Photo",
+  ],
+};
 
 /**
  * Realization item -> Preparation-tab row that holds the SAME file.
@@ -39,8 +45,3 @@ export const PREP_IGNORE = ["insurancetype"];
 /** New uploads go into this sub-folder of each EP's existing folder, so they never mix with EPM-made folders. "" = directly in the EP folder. */
 export const APP_SUBFOLDER = "QA Hub";
 
-/**
- * Documents that are NOT required: they can be uploaded, but never count as "missing" and don't affect progress.
- * (norm()-ed names; "(if change)" rows are handled separately via "No difference".)
- */
-export const OPTIONAL_ITEMS = ["volunteerworkingtimeline", "letterforuniversity", "letterfromuniversity"];

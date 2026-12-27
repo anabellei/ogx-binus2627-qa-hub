@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, Circle, ExternalLink, FileUp, Layers, Link2,
-  Loader2, MinusCircle, RefreshCw, Search, Undo2, UploadCloud, X, Check, Ban, PauseCircle, CircleDashed,
+  CalendarPlus, Loader2, MinusCircle, RefreshCw, Search, Undo2, UploadCloud, X, Check, Ban, PauseCircle, CircleDashed,
 } from "lucide-react";
 import type { EpView, ItemDef, ItemState, StageKey } from "@/lib/types";
 import { MAX_FILE_BYTES, STAGE_LABEL, STAGE_ORDER } from "@/lib/types";
@@ -13,12 +13,12 @@ import { Avatar, Bar, Chip, Ring, cn, pctOf } from "./ui";
 interface Busy { name: string; pct: number; phase: "upload" | "save" }
 interface Toast { id: number; kind: "ok" | "err"; text: string }
 
-export default function EpChecklist({ initial, items, sheetUrl, product }: { initial: EpView; items: ItemDef[]; sheetUrl: string; product: string }) {
+export default function EpChecklist({ initial, items, sheetUrl, product, startMissing }: { initial: EpView; items: ItemDef[]; sheetUrl: string; product: string; startMissing?: boolean }) {
   const [ep, setEp] = useState(initial);
   const [busy, setBusy] = useState<Record<string, Busy>>({});
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [stage, setStage] = useState<StageKey | "all">("all");
-  const [missingOnly, setMissingOnly] = useState(false);
+  const [missingOnly, setMissingOnly] = useState(!!startMissing);
   const [q, setQ] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const tid = useRef(0);
@@ -33,7 +33,7 @@ export default function EpChecklist({ initial, items, sheetUrl, product }: { ini
     setRefreshing(true);
     try {
       const r = await fetch(`/api/tracker?ep=${ep.key}&p=${product}`); const j = await r.json();
-      if (!r.ok) throw new Error(j.error); setEp(j.ep); toast("ok", "Synced with the tracker sheet.");
+      if (!r.ok) throw new Error(j.error); setEp(j.ep); toast("ok", "Up to date with the tracker sheet.");
     } catch (e) { toast("err", (e as Error).message); } finally { setRefreshing(false); }
   };
 
@@ -101,64 +101,65 @@ export default function EpChecklist({ initial, items, sheetUrl, product }: { ini
   ];
 
   return (
-    <div className="mx-auto max-w-4xl px-4 pb-24 pt-5">
-      <Link href={`/?p=${product}`} className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-800"><ArrowLeft size={15} /> All EPs</Link>
+    <div className="page max-w-5xl pb-24">
+      <Link href={`/?p=${product}`} className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink"><ArrowLeft size={15} /> Overview</Link>
 
-      <div className="mt-3 flex flex-wrap items-center gap-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mt-3 flex flex-wrap items-center gap-5 rounded-3xl border border-line bg-surface p-6">
         {ep.onBreak
-          ? <div className="grid h-[84px] w-[84px] shrink-0 place-items-center rounded-full bg-violet-50 text-violet-500" title="On break"><PauseCircle size={34} /></div>
+          ? <div className="grid h-[84px] w-[84px] shrink-0 place-items-center rounded-full bg-soft text-muted" title="On break"><PauseCircle size={34} /></div>
           : <Ring pct={pct} />}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">{ep.name}</h1>
-            {ep.breakTag && <Chip tone="violet">{ep.breakTag}</Chip>}
+            <h1 className="text-xl font-bold text-ink sm:text-2xl">{ep.name}</h1>
+            {ep.breakTag && <Chip tone="slate">{ep.breakTag}</Chip>}
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500">
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
             {ep.hostLC && <span>{ep.hostLC}</span>}{ep.program && <span>· {ep.program}</span>}
             <span className="flex items-center gap-1.5">· <Avatar name={ep.responsible} size={18} />{ep.responsible}</span>
           </div>
           <div className="mt-3 flex flex-wrap gap-2 text-xs">
             <Chip tone="green"><Check size={11} />{ep.done} done</Chip>
-            {ep.onBreak ? <Chip tone="violet">On break · documents don't count</Chip> : <>
+            {ep.onBreak ? <Chip tone="slate">On break · documents don't count</Chip> : <>
               <Chip>{ep.total - ep.done - ep.attention} missing</Chip>
-              {ep.attention > 0 && <Chip tone="amber"><AlertTriangle size={11} />{ep.attention} need attention</Chip>}</>}
-            {!ep.hasPrep && <Chip tone="amber" title="No matching column on the Preparation tab">No Preparation-tab column</Chip>}
+              {ep.attention > 0 && <Chip tone="amber"><AlertTriangle size={11} />{ep.attention} to check</Chip>}</>}
+            {!ep.hasPrep && <Chip tone="amber" title="No matching column on the Preparation tab">Not on the Preparation tab</Chip>}
           </div>
         </div>
-        <div className="flex gap-2 self-start">
-          <button onClick={refresh} disabled={refreshing} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-60" title="Re-read the tracker sheet">
-            <RefreshCw size={14} className={cn(refreshing && "animate-spin")} /> Sync
+        <div className="flex flex-wrap gap-2 self-start">
+          <button onClick={refresh} disabled={refreshing} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm text-ink2 hover:bg-soft disabled:opacity-60" title="Read the tracker sheet again">
+            <RefreshCw size={14} className={cn(refreshing && "animate-spin")} /> Refresh
           </button>
-          <a href={sheetUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50">Sheet <ExternalLink size={13} /></a>
+          <Link href={`/calendar?p=${product}&ep=${ep.key}`} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm text-ink2 hover:bg-soft"><CalendarPlus size={14} /> Remind me</Link>
+          <a href={sheetUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm text-ink2 hover:bg-soft">Sheet <ExternalLink size={13} /></a>
         </div>
       </div>
 
-      {ep.onBreak && <p className="mt-3 rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-800">This EP is on break ({ep.breakTag}), so their documents aren't counted as missing and don't affect the totals. You can still upload if you need to.</p>}
+      {ep.onBreak && <p className="mt-3 rounded-lg bg-soft px-3 py-2 text-sm text-ink2">This EP is on break ({ep.breakTag}), so their documents aren't counted as missing and don't affect the totals. You can still upload if you need to.</p>}
 
-      <div className="sticky top-14 z-20 -mx-4 mt-4 border-b border-slate-200 bg-slate-50/90 px-4 py-3 backdrop-blur">
+      <div className="sticky top-0 z-20 -mx-4 mt-4 border-b border-line bg-page px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Stage">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Stage">
             {stageTabs.map((t) => (
-              <button key={t.key} role="tab" aria-selected={stage === t.key} onClick={() => setStage(t.key)}
-                className={cn("rounded-full border px-3 py-1 text-xs font-medium transition", stage === t.key ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100")}>
-                {t.label} <span className={cn("ml-1", stage === t.key ? "text-slate-300" : "text-slate-400")}>{t.done}/{t.total}</span>
+              <button key={t.key} aria-pressed={stage === t.key} onClick={() => setStage(t.key)}
+                className={cn("rounded-full border px-3 py-1 text-xs font-bold transition", stage === t.key ? "border-brand-600 bg-brand-600 text-white" : "border-line bg-surface text-ink2 hover:bg-soft")}>
+                {t.label} <span className={cn("ml-1", stage === t.key ? "text-white/80" : "text-muted")}>{t.done}/{t.total}</span>
               </button>
             ))}
           </div>
-          <label className="ml-auto flex cursor-pointer select-none items-center gap-2 text-xs text-slate-600">
-            <input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} className="h-4 w-4 rounded border-slate-300" /> Missing only
+          <label className="ml-auto flex cursor-pointer select-none items-center gap-2 text-xs text-ink2">
+            <input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} className="h-4 w-4 rounded border-line" /> Only what still needs work
           </label>
           <label className="relative w-full sm:w-52">
-            <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
             <span className="sr-only">Search items</span>
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find an item…" className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2 text-sm placeholder:text-slate-400" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a document" className="w-full rounded-lg border border-line bg-surface py-1.5 pl-8 pr-2 text-sm placeholder:text-muted" />
           </label>
         </div>
       </div>
 
       {groups.length === 0 ? (
-        <div className="mt-12 text-center text-sm text-slate-500">
-          <CheckCircle2 className="mx-auto mb-2 text-emerald-500" />{missingOnly ? "Nothing missing here. Nice work." : "No items match."}
+        <div className="mt-12 text-center text-sm text-muted">
+          <CheckCircle2 className="mx-auto mb-2 text-emerald-500" />{missingOnly ? "Nothing left to do here. Nice work." : "No documents match."}
         </div>
       ) : (
         <div className="mt-4 space-y-6">
@@ -169,12 +170,12 @@ export default function EpChecklist({ initial, items, sheetUrl, product }: { ini
               <section key={g.stage + g.standard} aria-labelledby={`h-${g.stage}-${g.standard}`}>
                 <div className="mb-2 flex items-center gap-3 px-1">
                   <div className="min-w-0">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">{STAGE_LABEL[g.stage]}</div>
-                    <h2 id={`h-${g.stage}-${g.standard}`} className="truncate text-sm font-semibold text-slate-800">{g.standard.replace(/^0/, "#")}</h2>
+                    <div className="text-xs text-muted">{STAGE_LABEL[g.stage]}</div>
+                    <h2 id={`h-${g.stage}-${g.standard}`} className="truncate text-sm font-bold text-ink">{g.standard.replace(/^0/, "#")}</h2>
                   </div>
-                  {req.length > 0 ? <div className="ml-auto flex w-28 items-center gap-2"><Bar done={d} total={req.length} className="h-1.5" /><span className="text-xs text-slate-500">{d}/{req.length}</span></div> : <span className="ml-auto text-xs text-slate-400">optional</span>}
+                  {req.length > 0 ? <div className="ml-auto flex w-28 items-center gap-2"><Bar done={d} total={req.length} className="h-1.5" /><span className="text-xs text-muted">{d}/{req.length}</span></div> : <span className="ml-auto text-xs text-muted">optional</span>}
                 </div>
-                <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <ul className="divide-y divide-line overflow-hidden rounded-3xl border border-line bg-surface">
                   {g.items.map((i) => (
                     <ItemRow key={i.key} item={i} state={ep.states[i.key]} ep={ep} busy={busy[i.key]}
                       onFiles={(f) => runUpload(i, f)} onMark={(a) => mark(i, a)} />
@@ -209,7 +210,7 @@ function ItemRow({ item, state, ep, busy, onFiles, onMark }: {
   const done = state.status === "done", nodiff = state.status === "nodiff", att = state.status === "attention";
   const optionalMissing = !item.required && state.status === "missing";
   const Icon = done ? CheckCircle2 : nodiff ? MinusCircle : att ? AlertTriangle : optionalMissing ? CircleDashed : Circle;
-  const iconCls = done ? "text-emerald-500" : nodiff ? "text-violet-400" : att ? "text-amber-500" : "text-slate-300";
+  const iconCls = done ? "text-emerald-500" : nodiff ? "text-emerald-500" : att ? "text-amber-500" : "text-muted";
   const canUpload = !nodiff;
   const verb = item.multi ? (state.link ? "Add files" : "Upload") : state.link ? "Replace" : "Upload";
 
@@ -223,31 +224,31 @@ function ItemRow({ item, state, ep, busy, onFiles, onMark }: {
       <Icon size={20} className={cn("shrink-0", iconCls)} aria-label={state.status} />
       <div className="min-w-0 flex-1 basis-56">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className={cn("text-sm font-medium", done || nodiff ? "text-slate-700" : "text-slate-900")}>{item.label.trim()}</span>
-          {item.owner && <Chip tone={item.owner === "Home" ? "blue" : "slate"}>{item.owner}</Chip>}
-          {item.multi && <Chip tone="slate" title="Accepts several files, stored in their own folder"><Layers size={11} />Multiple</Chip>}
+          <span className={cn("text-sm font-bold", done || nodiff ? "text-ink2" : "text-ink")}>{item.label.trim()}</span>
+          {item.owner && <Chip tone="slate">{item.owner}</Chip>}
+          {item.multi && <Chip tone="slate" title="You can upload several files"><Layers size={11} />Several files</Chip>}
           {item.mirrorsPrep && ep.hasPrep && (
             state.prepSynced === false && (done || att)
-              ? <Chip tone="amber" title="Not yet linked on the Preparation tab"><Link2 size={11} />Prep tab missing</Chip>
-              : <Chip tone="green" title="One upload fills both tabs"><Link2 size={11} />+ Prep tab</Chip>
+              ? <Chip tone="amber" title="Not yet linked on the Preparation tab"><Link2 size={11} />Not on Preparation tab yet</Chip>
+              : <Chip tone="slate" title="One upload fills both the Realization and Preparation tabs"><Link2 size={11} />Fills both tabs</Chip>
           )}
-          {nodiff && <Chip tone="violet">No difference</Chip>}
+          {nodiff && <Chip tone="slate">No difference</Chip>}
           {!item.required && <Chip tone="slate" title="Optional: never counted as missing">Optional</Chip>}
         </div>
         {att && state.note && <div className="mt-0.5 text-xs text-amber-700">{state.note}</div>}
         {!done && !nodiff && !att && !busy && (
-          <div className="mt-0.5 truncate text-xs text-slate-400">Saves as <span className="font-mono">{ep.short}_{item.slug}{item.multi ? "_01" : ""}.ext</span> · {item.folder.map((f) => f.replace(/^\d+ /, "")).join(" / ")}</div>
+          <div className="mt-0.5 truncate text-xs text-muted">Drop a file here or press Upload. It is renamed and filed for you.</div>
         )}
         {busy && (
           <div className="mt-1.5">
-            <div className="relative h-1.5 overflow-hidden rounded-full bg-slate-200">
+            <div className="relative h-1.5 overflow-hidden rounded-full bg-line">
               {busy.phase === "save"
                 ? <div className="absolute inset-y-0 w-1/3 animate-slide rounded-full bg-brand-500" />
                 : <div className="h-full rounded-full bg-brand-600 transition-all" style={{ width: `${Math.max(4, Math.round(busy.pct * 100))}%` }} />}
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
+            <div className="mt-1 flex items-center gap-1.5 text-xs text-muted">
               <Loader2 size={12} className="animate-spin" />
-              {busy.phase === "save" ? "Updating the sheet…" : <>Uploading <span className="truncate font-medium">{busy.name}</span> · {Math.round(busy.pct * 100)}%</>}
+              {busy.phase === "save" ? "Updating the sheet…" : <>Uploading <span className="truncate font-bold">{busy.name}</span> · {Math.round(busy.pct * 100)}%</>}
             </div>
           </div>
         )}
@@ -255,33 +256,33 @@ function ItemRow({ item, state, ep, busy, onFiles, onMark }: {
 
       <div className="flex shrink-0 items-center gap-1.5">
         {state.link && (
-          <a href={state.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100" aria-label={`Open ${item.label}`}>
+          <a href={state.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-ink2 hover:bg-soft" aria-label={`Open ${item.label}`}>
             Open <ExternalLink size={12} />
           </a>
         )}
         {state.status === "done" && item.mirrorsPrep && ep.hasPrep && state.prepSynced === false && (
-          <button disabled={!!busy} onClick={() => onMark("sync")} className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-50">Sync to Prep</button>
+          <button disabled={!!busy} onClick={() => onMark("sync")} className="rounded-lg px-2.5 py-1.5 text-xs font-bold text-amber-700 hover:bg-amber-50 disabled:opacity-50">Add to Preparation tab</button>
         )}
-        {att && state.link && <button disabled={!!busy} onClick={() => onMark("tick")} className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-50">Tick it</button>}
+        {att && state.link && <button disabled={!!busy} onClick={() => onMark("tick")} className="rounded-lg px-2.5 py-1.5 text-xs font-bold text-amber-700 hover:bg-amber-50 disabled:opacity-50">Tick the box</button>}
         {item.optional && state.status === "missing" && (
-          <button disabled={!!busy} onClick={() => onMark("nodiff")} className="rounded-lg border border-violet-200 px-2.5 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 disabled:opacity-50">No difference</button>
+          <button disabled={!!busy} onClick={() => onMark("nodiff")} className="rounded-lg border border-line px-2.5 py-1.5 text-xs font-bold text-ink2 hover:bg-soft disabled:opacity-50">No difference</button>
         )}
         {nodiff && (
-          <button disabled={!!busy} onClick={() => onMark("reset")} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"><Undo2 size={12} />Undo</button>
+          <button disabled={!!busy} onClick={() => onMark("reset")} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-ink2 hover:bg-soft disabled:opacity-50"><Undo2 size={12} />Undo</button>
         )}
         {canUpload && (
           <>
             <input ref={input} type="file" hidden multiple={item.multi}
               onChange={(e) => { const f = Array.from(e.target.files ?? []); e.target.value = ""; onFiles(f); }} />
             <button disabled={!!busy} onClick={() => input.current?.click()}
-              className={cn("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50",
-                state.link || !item.required ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50" : "bg-brand-600 text-white hover:bg-brand-700")}>
+              className={cn("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:opacity-50",
+                state.link || !item.required ? "border border-line bg-surface text-ink2 hover:bg-soft" : "bg-brand-600 text-white hover:bg-brand-700")}>
               {state.link ? <FileUp size={13} /> : <UploadCloud size={13} />}{verb}
             </button>
           </>
         )}
       </div>
-      {over && <div className="pointer-events-none absolute inset-0 grid place-items-center bg-brand-50/80 text-sm font-semibold text-brand-700">Drop to upload to “{item.label.trim()}”</div>}
+      {over && <div className="pointer-events-none absolute inset-0 grid place-items-center bg-brand-50/80 text-sm font-bold text-link">Drop to upload to “{item.label.trim()}”</div>}
     </li>
   );
 }

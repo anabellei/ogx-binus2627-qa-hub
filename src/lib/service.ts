@@ -3,8 +3,9 @@ import { APP_SUBFOLDER } from "./catalog";
 import { getConfig, productFolderId, productSheetId, type ProductCfg } from "./appconfig";
 import { demoApply, demoStore } from "./demo";
 import {
-  Grid, Parsed, ParsedEp, ParsedItem, parseTracker, computeEps, planLink, planMark, nameScore,
+  Grid, Parsed, ParsedEp, ParsedItem, parseTracker, computeEps, planLink, planMark,
 } from "./tracker";
+import { NAME_MATCH, breakKind, nameScore } from "./accounts";
 import { readSheets, writeOps, type SheetIds } from "./sheets";
 import * as drive from "./drive";
 import { itemFolderName, fileExt, sanitize } from "./naming";
@@ -16,9 +17,9 @@ export interface ProductCtx { cfg: ProductCfg; sheetId: string }
 export async function productCtx(token: string, key?: string | null): Promise<ProductCtx> {
   const cfg = await getConfig(token);
   const p = cfg.products.find((x) => x.key === key) ?? cfg.products[0];
-  if (!p) throw new HttpError(404, "No products set up yet. Open Settings and add one (name, tracker sheet link, Drive folder link).");
+  if (!p) throw new HttpError(404, "No products set up yet. Open Setup and add one (name, tracker sheet link, Drive folder link).");
   const sheetId = DEMO ? "demo" : productSheetId(p);
-  if (!sheetId) throw new HttpError(400, `Product "${p.label}" has no valid tracker sheet link. Fix it in Settings.`);
+  if (!sheetId) throw new HttpError(400, `Product "${p.label}" has no valid tracker sheet link. Fix it in Setup.`);
   return { cfg: p, sheetId };
 }
 
@@ -26,10 +27,11 @@ const DEMO_IDS: SheetIds = { real: 1, prep: 2 };
 export interface Loaded { parsed: Parsed; real: Grid; prep: Grid; ids: SheetIds }
 
 export async function load(token: string, pc: ProductCtx): Promise<Loaded> {
+  const cfg = await getConfig(token);
   const { real, prep, ids } = DEMO
     ? { ...demoStore(pc.cfg.key), ids: DEMO_IDS }
     : await readSheets(token, pc.sheetId, pc.cfg.realPrefix, pc.cfg.prepPrefix);
-  return { parsed: parseTracker(real, prep), real, prep, ids };
+  return { parsed: parseTracker(real, prep, cfg.rules), real, prep, ids };
 }
 
 export async function snapshot(token: string, pc: ProductCtx): Promise<Snapshot & { products: { key: string; label: string }[] }> {
@@ -64,7 +66,7 @@ const fresh = <T,>(k: string): string | null => { const h = memo.get(k); return 
 export async function productFolder(token: string, pc: ProductCtx): Promise<string> {
   const explicit = productFolderId(pc.cfg);
   if (explicit) return explicit;
-  const k = `pf:${pc.cfg.key}`;
+  const k = `pf:${pc.sheetId}`;
   const hit = fresh(k); if (hit) return hit;
   const sub = (await drive.listFolders(token, ROOT_FOLDER_ID)).find((f) => f.name.trim().toLowerCase() === pc.cfg.label.toLowerCase());
   const id = sub?.id ?? ROOT_FOLDER_ID;
@@ -74,15 +76,30 @@ export async function productFolder(token: string, pc: ProductCtx): Promise<stri
 
 const stripName = (n: string) => n.replace(/^\s*\d+\s*[.\-)]*\s*/, "").replace(/\([^)]*\)/g, "").trim();
 
-/** Finds the EP's existing folder by (fuzzy) name; creates "NN. Name (TAG)" if there is none. */
-export async function epFolder(token: string, pc: ProductCtx, ep: ParsedEp): Promise<string> {
-  const k = `ef:${pc.cfg.key}:${ep.key}`;
-  const hit = fresh(k); if (hit) return hit;
-  const parent = await productFolder(token, pc);
-  const subs = await drive.listFolders(token, parent);
+/**
+ * Finds the existing folder of one account. A folder with the same kind of label (break / active) is preferred.
+ * strict = the person has two accounts, so the other account's folder must never be used.
+ */
+export async function findEpFolder(token: string, pc: ProductCtx, who: { name: string; tag?: string }, strict: boolean): Promise<{ id: string | null; count: number }> {
+  const subs = await drive.listFolders(token, await productFolder(token, pc));
   let best: { id: string; s: number } | null = null;
-  for (const f of subs) { const s = nameScore(ep.name, stripName(f.name)); if (s >= 0.6 && (!best || s > best.s)) best = { id: f.id, s }; }
-  const id = best?.id ?? (await drive.ensureFolder(token, parent, sanitize(`${String(ep.number ?? subs.length + 1).padStart(2, "0")}. ${ep.name}${ep.breakTag ? ` (${ep.breakTag})` : ""}`)));
+  for (const f of subs) {
+    let s = nameScore(who.name, stripName(f.name));
+    if (s < NAME_MATCH) continue;
+    const alike = !!breakKind(f.name) === !!breakKind(who.tag);
+    if (!alike && strict) continue;
+    if (alike) s += 0.05;
+    if (!best || s > best.s) best = { id: f.id, s };
+  }
+  return { id: best?.id ?? null, count: subs.length };
+}
+
+/** The EP's existing folder; creates "NN. Name (TAG)" if there is none. */
+export async function epFolder(token: string, pc: ProductCtx, ep: ParsedEp): Promise<string> {
+  const k = `ef:${pc.sheetId}:${ep.key}`;
+  const hit = fresh(k); if (hit) return hit;
+  const f = await findEpFolder(token, pc, { name: ep.name, tag: ep.breakTag }, ep.twin);
+  const id = f.id ?? (await drive.ensureFolder(token, await productFolder(token, pc), sanitize(`${String(ep.number ?? f.count + 1).padStart(2, "0")}. ${ep.name}${ep.breakTag ? ` (${ep.breakTag})` : ""}`)));
   memo.set(k, { id, at: Date.now() });
   return id;
 }

@@ -1,6 +1,7 @@
 import { DEMO, HttpError, ROOT_FOLDER_ID, SHEET_ID } from "./config";
 import { driveIdFromUrl, readJsonFile, writeJsonFile } from "./drive";
 import { sheetIdFromUrl } from "./sheets";
+import { DEFAULT_RULES, type Rules } from "./catalog";
 
 export interface ProductCfg {
   key: string; label: string; sheetUrl: string; folderUrl: string;
@@ -13,7 +14,13 @@ export interface AuditCfg {
   year: number; quarter: 1 | 2 | 3 | 4; // calendar quarter being audited (Q3 = Jul–Sep)
   ecbEmails: string[]; submitted?: boolean;
 }
-export interface AppConfig { products: ProductCfg[]; audits: AuditCfg[] }
+export type Role = "owner" | "admin" | "member";
+export interface Member { email: string; name: string; role: Role; addedAt?: string; addedBy?: string; epm?: string /* their EP manager name in the tracker sheet */ }
+export interface AppConfig {
+  products: ProductCfg[]; audits: AuditCfg[]; rules: Rules;
+  members: Member[]; // who may use the app. Empty = nobody set it up yet. Only changed through lib/team.ts
+  handover: string[]; // ticked steps of the handover checklist
+}
 
 const FILE = "_qa-hub-settings.json";
 const g = globalThis as unknown as { __gvCfg?: AppConfig; __gvCfgCache?: { at: number; cfg: AppConfig; id: string | null } };
@@ -29,6 +36,11 @@ function quarterOf(a: Partial<AuditCfg> & { month?: string }): { year: number; q
   return { year, quarter };
 }
 
+const lines = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.map((x) => String(x).trim()).filter(Boolean))] : []);
+const cleanRules = (r?: Partial<Rules>): Rules => ({
+  optional: r?.optional ? lines(r.optional) : DEFAULT_RULES.optional, multi: r?.multi ? lines(r.multi) : DEFAULT_RULES.multi,
+});
+
 export function defaultConfig(): AppConfig {
   if (DEMO) {
     return {
@@ -36,12 +48,17 @@ export function defaultConfig(): AppConfig {
         { key: "gv", label: "GV", sheetUrl: "demo", folderUrl: "", realPrefix: "3.0", prepPrefix: "2.1", auditTab: "OGV" },
         { key: "gta", label: "GTa", sheetUrl: "demo", folderUrl: "", realPrefix: "3.0", prepPrefix: "2.1", auditTab: "OGTa" },
       ],
+      rules: DEFAULT_RULES, handover: [],
+      members: [
+        { email: "demo@example.org", name: "Dina Kusuma", role: "owner" }, { email: "farah@example.org", name: "Farah Lestari", role: "admin" },
+        { email: "eko@example.org", name: "Eko Wibowo", role: "member" },
+      ],
       audits: [{ id: "demo-q3", label: "Q3 2026 audit", quarterlyUrl: "demo", monthlyUrl: "demo", folderUrl: "", year: 2026, quarter: 3, ecbEmails: ["ecb.idn@aiesec.net", "ecbidn.ac@aiesec.net"] }],
     };
   }
   return {
     products: SHEET_ID ? [{ key: "gv", label: "GV", sheetUrl: SHEET_ID, folderUrl: "", realPrefix: "3.0", prepPrefix: "2.1", auditTab: "OGV" }] : [],
-    audits: [],
+    audits: [], rules: DEFAULT_RULES, members: [], handover: [],
   };
 }
 
@@ -53,11 +70,14 @@ export async function getConfig(token: string, fresh = false): Promise<AppConfig
   const f = await readJsonFile<AppConfig>(token, ROOT_FOLDER_ID, FILE).catch((e) => {
     if (e instanceof HttpError && (e.status === 404 || e.status === 403 || e.status === 400)) {
       const id = ROOT_FOLDER_ID;
-      throw new HttpError(400, `Can't open the main Drive folder (DRIVE_ROOT_FOLDER_ID is ${id.length} characters: "${id.slice(0, 5)}…${id.slice(-4)}"; a real folder ID is about 33). Check the value in Vercel (no spaces, quotes or extra text) and that the account you signed in with has access to that folder. Google said: ${e.message}`);
+      throw new HttpError(403, `This Google account can't open the main Drive folder. Ask the app owner to add you on the Team page, or sign in with another account. (Technical detail: DRIVE_ROOT_FOLDER_ID is ${id.length} characters: "${id.slice(0, 5)}…${id.slice(-4)}"; a real folder ID is about 33. Google said: ${e.message})`);
     }
     throw e;
   });
-  const cfg = f?.data ? { ...f.data, audits: f.data.audits.map((a) => ({ ...a, ...quarterOf(a) })) } : defaultConfig();
+  const cfg = f?.data ? {
+    products: f.data.products ?? [], audits: (f.data.audits ?? []).map((a) => ({ ...a, ...quarterOf(a) })),
+    rules: cleanRules(f.data.rules), members: f.data.members ?? [], handover: f.data.handover ?? [],
+  } : defaultConfig();
   g.__gvCfgCache = { at: Date.now(), cfg, id: f?.id ?? null };
   return cfg;
 }
@@ -79,25 +99,21 @@ export function sanitize(input: AppConfig, prev: AppConfig): AppConfig {
     ecbEmails: (a.ecbEmails ?? []).map((e) => e.trim()).filter((e) => /^\S+@\S+\.\S+$/.test(e)),
     submitted: prev.audits.find((x) => x.id === a.id)?.submitted, // only changed via the Submit action
   }));
-  return { products, audits };
+  // The team list and handover ticks have their own actions, so a settings save can never change them.
+  return { products, audits, rules: cleanRules(input.rules), members: prev.members, handover: prev.handover };
 }
 
-export async function saveConfig(token: string, input: AppConfig): Promise<AppConfig> {
-  const prev = await getConfig(token, true);
-  const cfg = sanitize(input, prev);
-  if (DEMO) { g.__gvCfg = cfg; return cfg; }
-  await writeJsonFile(token, ROOT_FOLDER_ID, FILE, g.__gvCfgCache?.id ?? null, cfg);
+/** Read the newest settings, change them, save them. */
+export async function updateConfig(token: string, change: (cfg: AppConfig) => AppConfig): Promise<AppConfig> {
+  const next = change(await getConfig(token, true));
+  if (DEMO) { g.__gvCfg = next; return next; }
+  await writeJsonFile(token, ROOT_FOLDER_ID, FILE, g.__gvCfgCache?.id ?? null, next);
   g.__gvCfgCache = undefined;
   return getConfig(token, true);
 }
-
-export async function patchAudit(token: string, id: string, patch: Partial<AuditCfg>) {
-  const cfg = await getConfig(token, true);
-  const next = { ...cfg, audits: cfg.audits.map((a) => (a.id === id ? { ...a, ...patch } : a)) };
-  if (DEMO) { g.__gvCfg = next; return; }
-  await writeJsonFile(token, ROOT_FOLDER_ID, FILE, g.__gvCfgCache?.id ?? null, next);
-  g.__gvCfgCache = undefined;
-}
+export const saveConfig = (token: string, input: AppConfig) => updateConfig(token, (prev) => sanitize(input, prev));
+export const patchAudit = (token: string, id: string, patch: Partial<AuditCfg>) =>
+  updateConfig(token, (c) => ({ ...c, audits: c.audits.map((a) => (a.id === id ? { ...a, ...patch } : a)) }));
 
 export const productSheetId = (p: ProductCfg) => sheetIdFromUrl(p.sheetUrl);
 export const productFolderId = (p: ProductCfg) => (p.folderUrl ? driveIdFromUrl(p.folderUrl) : "");

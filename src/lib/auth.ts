@@ -3,7 +3,9 @@ import GoogleProvider from "next-auth/providers/google";
 import { getToken, type JWT } from "next-auth/jwt";
 import { cookies, headers } from "next/headers";
 import type { NextRequest } from "next/server";
-import { ALLOWED_DOMAINS, ALLOWED_EMAILS, DEMO, HttpError } from "./config";
+import { DEMO, HttpError } from "./config";
+import type { Role } from "./appconfig";
+import { accessFor } from "./access";
 
 const SCOPES = [
   "openid", "email", "profile",
@@ -23,10 +25,13 @@ export const authOptions: NextAuthOptions = {
     }),
   ],
   callbacks: {
-    async signIn({ profile }) {
-      if (!ALLOWED_DOMAINS.length) return true;
-      const email = (profile?.email ?? "").toLowerCase();
-      return ALLOWED_DOMAINS.some((d) => email.endsWith("@" + d));
+    async signIn({ profile, account }) {
+      // Every request checks this again (getCtx). Doing it here too gives a clear message on the sign-in page.
+      try { await accessFor(account?.access_token ?? "", profile?.email ?? ""); return true; }
+      catch (e) {
+        if (!(e instanceof HttpError)) return true;
+        return e.code === "not-on-team" ? "/login?error=NotOnTeam" : e.status === 403 ? "/login?error=NoDriveAccess" : e.status === 401 ? "/login?error=MissingPermission" : true;
+      }
     },
     async jwt({ token, account }) {
       if (account) {
@@ -68,10 +73,22 @@ async function readJwt(req?: NextRequest): Promise<JWT | null> {
   return getToken({ req: r, secret: process.env.NEXTAUTH_SECRET });
 }
 
-export interface Ctx { token: string; user: { name: string; email: string; image?: string } }
+export interface Session { token: string; user: { name: string; email: string; image?: string } }
+export interface Ctx extends Session { role: Role; setup: boolean; isAdmin: boolean }
 
+/** Signed in AND on the team list. Every page and API route goes through here. */
 export async function getCtx(req?: NextRequest): Promise<Ctx> {
-  if (DEMO) return { token: "demo", user: { name: "Demo Staff", email: "demo@example.org" } };
+  const s = await getSession(req);
+  const a = await accessFor(s.token, s.user.email);
+  return { ...s, ...a, isAdmin: a.role !== "member" };
+}
+export function requireAdmin(c: Ctx) {
+  if (!c.isAdmin) throw new HttpError(403, "Only the owner or an admin can do this. Ask one of them on the Team page.");
+}
+
+/** Signed in with Google, without the team check. */
+export async function getSession(req?: NextRequest): Promise<Session> {
+  if (DEMO) return { token: "demo", user: { name: "Dina Kusuma", email: "demo@example.org" } };
   const jwt = await readJwt(req);
   if (!jwt) throw new HttpError(401, "Please sign in.");
   return {
@@ -81,7 +98,7 @@ export async function getCtx(req?: NextRequest): Promise<Ctx> {
 }
 
 export async function getUserOnly() {
-  if (DEMO) return { name: "Demo Staff", email: "demo@example.org", image: undefined as string | undefined };
+  if (DEMO) return { name: "Dina Kusuma", email: "demo@example.org", image: undefined as string | undefined };
   const jwt = await readJwt();
   return jwt ? { name: jwt.name ?? "", email: jwt.email ?? "", image: jwt.picture ?? undefined } : null;
 }

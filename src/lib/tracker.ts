@@ -1,4 +1,6 @@
-import { ALIAS_GROUPS, MULTI_FILE_PREFIXES, OPTIONAL_ITEMS, PREP_IGNORE, PREP_MAP, norm } from "./catalog";
+import { ALIAS_GROUPS, DEFAULT_RULES, PREP_IGNORE, PREP_MAP, norm, type Rules } from "./catalog";
+import { hasTwin, isPlaceholderName, pairAccounts, splitTag } from "./accounts";
+import { parseTimeline } from "./calendar";
 import { itemSlug, shortNames } from "./naming";
 import {
   EpView, ItemDef, ItemState, STAGE_ORDER, StageKey, Status,
@@ -20,7 +22,8 @@ export interface ParsedItem extends ItemDef { realRow?: number; prepRow?: number
 export interface ParsedEp {
   key: string; name: string; short: string; breakTag?: string; number?: number;
   responsible: string; program: string; hostLC: string; credit: boolean;
-  realCol: number; prepCol?: number;
+  realCol: number; prepCol?: number; timeline?: string; exchangeStatus?: string;
+  twin: boolean; // the same person has a second account (one on break, one active)
 }
 export interface Parsed { items: ParsedItem[]; eps: ParsedEp[]; warnings: string[] }
 
@@ -35,29 +38,11 @@ function stageOf(raw: string | null): { stage: StageKey; folder: string } {
   return { stage: "general", folder: "00 General" };
 }
 
-/* ---------- fuzzy EP name matching (tabs spell names slightly differently) ---------- */
-function lev(a: string, b: string): number {
-  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
-  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
-  for (let i = 1; i <= a.length; i++)
-    for (let j = 1; j <= b.length; j++)
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-  return dp[a.length][b.length];
-}
-export const tokens = (s: string) =>
-  s.toLowerCase().replace(/\[[^\]]*\]/g, "").replace(/[^a-z ]/g, " ").split(/\s+/).filter(Boolean);
-export function nameScore(a: string, b: string): number {
-  const ta = tokens(a), tb = tokens(b);
-  if (!ta.length || !tb.length) return 0;
-  let hit = 0;
-  for (const x of ta) if (tb.some((y) => x === y || (Math.min(x.length, y.length) >= 5 && lev(x, y) <= 1))) hit++;
-  if (hit < Math.min(2, ta.length, tb.length)) return 0;
-  return hit / Math.max(ta.length, tb.length);
-}
-
 /* ---------- Parser ---------- */
-export function parseTracker(real: Grid, prep: Grid): Parsed {
+export function parseTracker(real: Grid, prep: Grid, rules: Rules = DEFAULT_RULES): Parsed {
   const warnings: string[] = [];
+  const optionalDocs = rules.optional.map(norm).filter(Boolean), multiDocs = rules.multi.map(norm).filter(Boolean);
+  let blanks = 0;
 
   /* Realization tab */
   let hr = -1;
@@ -72,8 +57,8 @@ export function parseTracker(real: Grid, prep: Grid): Parsed {
   for (let c = 6; c < (real[hr]?.length ?? 0); c++) {
     const raw = txt(real, hr, c);
     if (!raw) continue;
-    const tagM = /^\[([^\]]+)\]\s*/.exec(raw);
-    rawEps.push({ col: c, name: raw.replace(/^\[[^\]]+\]\s*/, "").trim(), tag: tagM?.[1] });
+    if (isPlaceholderName(raw)) { blanks++; continue; } // template column nobody filled in yet
+    rawEps.push({ col: c, ...splitTag(raw) });
   }
 
   /* Items */
@@ -98,9 +83,9 @@ export function parseTracker(real: Grid, prep: Grid): Parsed {
     items.push({
       key, label, slug: itemSlug(label), stage: curStage.stage, standard,
       folder: [curStage.folder, standard.replace(/[\\/:*?"<>|]/g, "-")],
-      owner, multi: MULTI_FILE_PREFIXES.some((p) => n.startsWith(p)),
+      owner, multi: multiDocs.some((p) => n.startsWith(p)),
       optional: /^\(if change\)/i.test(label), creditOnly: false,
-      required: !OPTIONAL_ITEMS.includes(n), inRealization: true, mirrorsPrep: false, realRow: r,
+      required: !optionalDocs.includes(n), inRealization: true, mirrorsPrep: false, realRow: r,
     });
   }
 
@@ -115,7 +100,7 @@ export function parseTracker(real: Grid, prep: Grid): Parsed {
   } else {
     for (let c = 2; c < (prep[phr]?.length ?? 0); c++) {
       const n = txt(prep, phr, c);
-      if (n) prepEps.push({ col: c, name: n });
+      if (n && !isPlaceholderName(n)) prepEps.push({ col: c, name: n });
     }
     let lastMeta = phr;
     for (let r = phr + 1; r < Math.min(prep.length, phr + 14); r++) {
@@ -149,7 +134,7 @@ export function parseTracker(real: Grid, prep: Grid): Parsed {
     items.push({
       key, label: pr.label, slug: itemSlug(pr.label), stage: "general",
       standard: "Preparation documents", folder: ["00 General", "Preparation documents"],
-      multi: false, optional: false, creditOnly: pr.creditOnly, required: !OPTIONAL_ITEMS.includes(k), inRealization: false,
+      multi: false, optional: false, creditOnly: pr.creditOnly, required: !optionalDocs.includes(k), inRealization: false,
       mirrorsPrep: false, prepRow: pr.row,
     });
   }
@@ -158,12 +143,13 @@ export function parseTracker(real: Grid, prep: Grid): Parsed {
   const shorts = shortNames(rawEps.map((e) => e.name));
   const usedEp = new Set<string>();
   const eps: ParsedEp[] = rawEps.map((e, i) => {
-    let key = slugKey(e.name);
+    const twin = hasTwin(rawEps, i);
+    let key = slugKey(twin && e.tag ? `${e.name} ${e.tag}` : e.name);
     while (usedEp.has(key)) key += "-2";
     usedEp.add(key);
     const num = /^(\d+)\./.exec(txt(real, hr + 2, e.col));
     return {
-      key, name: e.name, short: shorts[i], breakTag: e.tag,
+      key, name: e.name, short: twin && e.tag ? `${shorts[i]}-Break` : shorts[i], breakTag: e.tag, twin,
       number: num ? parseInt(num[1], 10) : undefined,
       responsible: txt(real, hr + 1, e.col) || "Unassigned",
       program: txt(real, hr + 3, e.col), hostLC: txt(real, hr + 7, e.col),
@@ -172,24 +158,23 @@ export function parseTracker(real: Grid, prep: Grid): Parsed {
   });
 
   /* Match prep columns to realization EPs */
+  const pairs = pairAccounts(eps.map((e) => ({ name: e.name, tag: e.breakTag, ep: e })), prepEps);
   const usedPrep = new Set<number>();
+  for (const [{ ep }, best] of pairs) { ep.prepCol = best.col; usedPrep.add(best.col); }
   for (const ep of eps) {
-    let best: { col: number; score: number; name: string } | null = null;
-    for (const pe of prepEps) {
-      if (usedPrep.has(pe.col)) continue;
-      const s = nameScore(ep.name, pe.name);
-      if (!best || s > best.score) best = { col: pe.col, score: s, name: pe.name };
-    }
-    if (best && best.score >= 0.6) {
-      ep.prepCol = best.col; usedPrep.add(best.col);
-      if (norm(best.name) !== norm(ep.name)) warnings.push(`"${ep.name}" is spelled "${best.name}" on the Preparation tab (matched automatically).`);
+    const best = prepEps.find((p) => p.col === ep.prepCol);
+    if (best) {
+      if (norm(splitTag(best.name).name) !== norm(ep.name)) warnings.push(`"${ep.name}" is spelled "${best.name}" on the Preparation tab (matched automatically).`);
       const cr = meta["credit conversion"];
+      if (meta.timeline !== undefined) ep.timeline = txt(prep, meta.timeline, best.col) || undefined;
+      if (meta.status !== undefined) ep.exchangeStatus = txt(prep, meta.status, best.col) || undefined;
       if (cr !== undefined) { const v = txt(prep, cr, best.col).toLowerCase(); ep.credit = v !== "" && v !== "no"; }
     } else if (phr >= 0) {
-      warnings.push(`"${ep.name}" has no column on the Preparation tab — preparation-only documents are hidden for this EP.`);
+      warnings.push(`"${ep.name}" has no column on the Preparation tab, so preparation-only documents are hidden for this EP.`);
     }
   }
-  for (const pe of prepEps) if (!usedPrep.has(pe.col)) warnings.push(`Preparation tab has "${pe.name}" but the Realization tab doesn't — ignored.`);
+  for (const pe of prepEps) if (!usedPrep.has(pe.col)) warnings.push(`Preparation tab has "${pe.name}" but the Realization tab doesn't, so it is ignored.`);
+  if (blanks) warnings.push(`${blanks} blank template column${blanks > 1 ? "s" : ""} ("EP Name") skipped. They will appear once a real name is typed in the sheet.`);
 
   return { items, eps, warnings };
 }
@@ -233,6 +218,7 @@ export function computeEps(parsed: Parsed, real: Grid, prep: Grid): EpView[] {
     return {
       key: ep.key, name: ep.name, short: ep.short, breakTag: ep.breakTag, number: ep.number,
       responsible: ep.responsible, program: ep.program, hostLC: ep.hostLC, credit: ep.credit,
+      exchangeStatus: ep.exchangeStatus, timeline: ep.timeline, ...(parseTimeline(ep.timeline ?? "") ?? {}),
       hasPrep: ep.prepCol !== undefined, onBreak: /^break/i.test(ep.breakTag ?? ""), states, done, total, attention, stages,
     };
   });

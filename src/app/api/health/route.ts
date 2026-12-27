@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { getCtx } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import { DEMO, ROOT_FOLDER_ID, SHEET_ID, cleanEnv } from "@/lib/config";
 import { getMeta } from "@/lib/drive";
 
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     allowedEmailsSet: !!cleanEnv(process.env.ALLOWED_EMAILS),
   };
   try {
-    const { token, user } = await getCtx(req);
+    const { token, user } = await getSession(req);
     out.signedInAs = user.email;
     if (!DEMO && ROOT_FOLDER_ID) {
       try { const m = await getMeta(token, ROOT_FOLDER_ID); out.rootFolder = `OK: "${m.name}"`; }

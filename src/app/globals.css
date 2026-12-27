@@ -2,6 +2,40 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: light;
+  --page: 243 246 251; --surface: 255 255 255; --soft: 240 244 250; --line: 222 229 239;
+  --ink: 15 23 42; --ink2: 51 65 85; --muted: 91 104 124; --link: 8 87 196;
+  --blue-bg: 232 242 255; --blue-line: 178 212 255;
+  --amber-bg: 255 246 219; --amber-line: 247 219 140; --amber-ink: 138 75 6;
+  --green-bg: 224 247 239; --green-line: 160 226 203; --green-ink: 5 102 74;
+  --red-bg: 255 236 231; --red-line: 252 196 183; --red-ink: 168 38 18;
+
+}
+.dark {
+  color-scheme: dark;
+  --page: 14 17 23; --surface: 23 27 35; --soft: 33 38 49; --line: 46 53 66;
+  --ink: 241 245 249; --ink2: 208 216 227; --muted: 150 162 181; --link: 125 185 255;
+  --blue-bg: 19 44 78; --blue-line: 34 78 135;
+  --amber-bg: 58 49 27; --amber-line: 102 83 33; --amber-ink: 250 214 120;
+  --green-bg: 21 53 52; --green-line: 32 95 86; --green-ink: 122 228 197;
+  --red-bg: 61 36 33; --red-line: 112 55 46; --red-ink: 255 172 156;
+
+}
+
 html { -webkit-text-size-adjust: 100%; }
-body { @apply bg-slate-50 text-slate-800 antialiased; }
-:focus-visible { @apply outline-none ring-2 ring-brand-500 ring-offset-2; }
+body { @apply min-h-screen text-ink2 antialiased; background: linear-gradient(180deg, #0d4f95 0, #0a3a78 45%, #082c5e 100%) fixed; }
+:focus-visible { @apply outline-none ring-2 ring-brand-500 ring-offset-2 ring-offset-page; }
+input, select, textarea { @apply text-ink; }
+
+@layer components {
+  .btn { @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-primary { @apply btn bg-brand-600 text-white hover:bg-brand-700; }
+  .btn-plain { @apply btn border border-line bg-surface text-ink2 hover:bg-soft; }
+  .btn-danger { @apply btn bg-red-600 text-white hover:opacity-90; }
+  .btn-sm { @apply rounded-lg px-3 py-1.5 text-xs; }
+  .card { @apply rounded-3xl border border-line bg-surface; }
+  .field { @apply w-full rounded-xl border border-line bg-surface px-3 py-2 text-sm placeholder:text-muted; }
+  .page { @apply mx-auto w-full max-w-6xl px-4 py-6 sm:px-8; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

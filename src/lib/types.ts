@@ -44,6 +44,9 @@ export interface EpView {
   program: string;
   hostLC: string;
   credit: boolean;
+  start?: string; end?: string; // RE dates (YYYY-MM-DD) from the Timeline row of the Preparation tab
+  timeline?: string; // that cell as typed
+  exchangeStatus?: string; // Status row of the Preparation tab, e.g. "Completed"
   hasPrep: boolean;
   onBreak: boolean; // BREAK RE / BREAK APD: documents do not count toward progress or "missing"
   states: Record<string, ItemState>;
