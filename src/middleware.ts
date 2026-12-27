@@ -14,7 +14,7 @@ export async function middleware(req: NextRequest) {
   }
 
   const path = req.nextUrl.pathname;
-  if (process.env.DEMO_MODE === "true" || path.startsWith("/api/auth") || path === "/login") return NextResponse.next();
+  if (process.env.DEMO_MODE === "true" || path.startsWith("/api/auth") || path === "/login" || path === "/privacy") return NextResponse.next();
   const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
   if (token) return NextResponse.next();
   if (path.startsWith("/api/")) return Response.json({ error: "Please sign in." }, { status: 401 });

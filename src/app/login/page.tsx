@@ -22,6 +22,7 @@ function Card() {
       <button onClick={() => signIn("google", { callbackUrl: sp.get("callbackUrl") ?? "/" })}
         className="mt-6 btn-primary w-full">Continue with Google</button>
       <p className="mt-4 text-xs text-muted">When Google asks, tick every box. The app needs Drive and Sheets to file your documents. If you see “unverified app”, choose Advanced, then continue.</p>
+      <a href="/privacy" className="mt-3 inline-block text-xs font-bold text-link hover:underline">Privacy policy</a>
     </div>
   );
 }

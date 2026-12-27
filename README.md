@@ -47,7 +47,7 @@ New uploads go to `<EP folder>/QA Hub/…`. Audit copies go to `Audit/<audit nam
 
 ## Technical setup (only for a fresh install)
 
-1. **Google Cloud**: enable the Drive API and Sheets API. Create an OAuth client (Web application) with the redirect URIs `https://YOUR-SITE/api/auth/callback/google` and `http://localhost:3000/api/auth/callback/google`. On the Audience page press **Publish app**. While it is in testing, Google only lets in listed test users and signs them out every 7 days.
+1. **Google Cloud**: enable the Drive API and Sheets API. Create an OAuth client (Web application) with the redirect URIs `https://YOUR-SITE/api/auth/callback/google` and `http://localhost:3000/api/auth/callback/google`. On the Branding page fill in the app name, support email, home page (the site address) and privacy policy (`https://YOUR-SITE/privacy`), without a logo. Then press **Publish app** on the Audience page. While it is in testing, Google only lets in listed test users and signs them out every 7 days.
 2. **Vercel**: import the GitHub repository and add the variables from `.env.example`. `NEXTAUTH_URL` must be exactly the site address. Redeploy after changing a variable.
 3. Sign in, open **Team** and become the owner, then fill in **Setup**.
 
