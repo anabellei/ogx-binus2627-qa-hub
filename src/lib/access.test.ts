@@ -86,3 +86,13 @@ test("everyone may say which EP manager they are, and only for themselves", asyn
   assert.deepEqual(cfg.members.map((m) => m.epm), [undefined, undefined, "Bimo Santika"]);
   await assert.rejects(act("founder@x.id", { action: "epm", epm: "Bimo Santika" }), /Ask an admin/);
 });
+test("names can be edited without touching access or the EP manager link", async () => {
+  cfg.members[2].epm = "Bimo Santika";
+  await act("own@x.id", { action: "rename", email: "adm@x.id", name: "  Laras Anindya " });
+  await act("adm@x.id", { action: "rename", email: "mem@x.id", name: "Bimo" });
+  await act("mem@x.id", { action: "rename", email: "mem@x.id", name: "Bimo S" });
+  assert.deepEqual(cfg.members.map((m) => [m.name, m.role, m.epm]), [["own@x.id", "owner", undefined], ["Laras Anindya", "admin", undefined], ["Bimo S", "member", "Bimo Santika"]]);
+  await assert.rejects(act("mem@x.id", { action: "rename", email: "adm@x.id", name: "x" }), /can't change/);
+  await assert.rejects(act("adm@x.id", { action: "rename", email: "own@x.id", name: "x" }), /can't change/);
+  await assert.rejects(act("own@x.id", { action: "rename", email: "mem@x.id", name: "  " }), /enter a name/);
+});

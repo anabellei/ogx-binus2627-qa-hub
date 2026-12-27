@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Crown, FolderSync, Loader2, Shield, UserPlus, UserRound } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Crown, FolderSync, Loader2, Pencil, Shield, UserPlus, UserRound } from "lucide-react";
 import type { DriveResult, TeamInput, TeamView } from "@/lib/team";
 import type { Member } from "@/lib/appconfig";
 import { Avatar, Chip, Dialog, cn } from "./ui";
@@ -78,6 +78,7 @@ export default function Team({ initial }: { initial: TeamView }) {
       <ul className="card mt-5 divide-y divide-line">
         {[...t.members].sort((a, b) => ["owner", "admin", "member"].indexOf(a.role) - ["owner", "admin", "member"].indexOf(b.role)).map((m) => (
           <Row key={m.email} m={m} me={m.email === t.me} isOwner={isOwner} isAdmin={isAdmin} busy={busy}
+            onRename={(n) => run({ action: "rename", email: m.email, name: n }, `Name changed to ${n}.`)}
             onRole={(r) => run({ action: "role", email: m.email, role: r }, `${m.name} is now ${r === "admin" ? "an admin" : "a member"}.`)}
             onGrant={() => run({ action: "grant", email: m.email }, `Checked Drive access for ${m.name}.`)}
             onAsk={(kind) => { setAlsoDrive(true); setAsk({ kind, email: m.email, name: m.name }); }} />
@@ -128,15 +129,27 @@ export default function Team({ initial }: { initial: TeamView }) {
   );
 }
 
-function Row({ m, me, isOwner, isAdmin, busy, onRole, onGrant, onAsk }: {
-  m: Member; me: boolean; isOwner: boolean; isAdmin: boolean; busy: string; onRole: (r: "member" | "admin") => void; onGrant: () => void; onAsk: (k: "remove" | "transfer") => void;
+function Row({ m, me, isOwner, isAdmin, busy, onRename, onRole, onGrant, onAsk }: {
+  m: Member; me: boolean; isOwner: boolean; isAdmin: boolean; busy: string; onRename: (name: string) => Promise<boolean>; onRole: (r: "member" | "admin") => void; onGrant: () => void; onAsk: (k: "remove" | "transfer") => void;
 }) {
   const R = ROLES[m.role];
+  const [draft, setDraft] = useState<string | null>(null);
+  const canName = me || isOwner || (isAdmin && m.role === "member");
+  const save = async (e: React.FormEvent) => { e.preventDefault(); const n = draft?.trim(); if (!n) return; if (n === m.name || await onRename(n)) setDraft(null); };
   const canRemove = m.role !== "owner" && (isOwner || (isAdmin && m.role === "member"));
   return (
     <li className="flex flex-wrap items-center gap-3 px-5 py-4">
       <Avatar name={m.name} size={38} />
-      <div className="min-w-0 flex-1 basis-52"><div className="truncate font-bold text-ink">{m.name}{me && <span className="font-normal text-muted"> (you)</span>}</div><div className="truncate text-sm text-muted">{m.email}</div></div>
+      <div className="min-w-0 flex-1 basis-52">
+        {draft === null
+          ? <div className="flex items-center gap-1"><span className="truncate font-bold text-ink">{m.name}{me && <span className="font-normal text-muted"> (you)</span>}</span>
+            {canName && <button onClick={() => setDraft(m.name)} disabled={!!busy} aria-label={`Edit name of ${m.name}`} title="Edit name" className="shrink-0 rounded-lg p-1.5 text-muted hover:bg-soft hover:text-ink"><Pencil size={14} /></button>}</div>
+          : <form onSubmit={save} className="mb-1 flex flex-wrap items-center gap-2">
+            <input autoFocus required maxLength={80} aria-label="Name" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setDraft(null); }} className="field min-w-0 max-w-56 flex-1" />
+            <button disabled={!!busy || !draft.trim()} className="btn-primary btn-sm">{busy === "rename" + m.email && <Loader2 size={13} className="animate-spin" />}Save</button>
+            <button type="button" onClick={() => setDraft(null)} className="btn-plain btn-sm">Cancel</button></form>}
+        <div className="truncate text-sm text-muted">{m.email}</div>
+      </div>
       {isOwner && m.role !== "owner"
         ? <select aria-label={`Role of ${m.name}`} value={m.role} disabled={!!busy} onChange={(e) => onRole(e.target.value as "member" | "admin")} className="rounded-xl border border-line bg-surface px-3 py-1.5 text-sm"><option value="member">Member</option><option value="admin">Admin</option></select>
         : <Chip tone={m.role === "owner" ? "blue" : "slate"}><R.icon size={12} />{R.label}</Chip>}

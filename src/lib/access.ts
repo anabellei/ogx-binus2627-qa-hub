@@ -3,6 +3,8 @@ import { getConfig, type Role } from "./appconfig";
 import { ownedByMe } from "./drive";
 
 export const cleanEmail = (e: string) => e.trim().toLowerCase();
+/** Your own name, everyone's if you're the owner, and members' names if you're an admin. */
+export const canRename = (mine: Role, theirs: Role, self: boolean) => self || mine === "owner" || (mine === "admin" && theirs === "member");
 const folderOwner = new Map<string, { at: number; yes: boolean }>();
 
 /**

@@ -1,6 +1,6 @@
 import { DEMO, HttpError, ROOT_FOLDER_ID } from "./config";
 import { getConfig, updateConfig, type AppConfig, type Member, type Role } from "./appconfig";
-import { cleanEmail } from "./access";
+import { canRename, cleanEmail } from "./access";
 import type { Ctx } from "./auth";
 import * as drive from "./drive";
 import { sheetIdFromUrl } from "./sheets";
@@ -66,7 +66,7 @@ export async function teamView(c: Ctx): Promise<TeamView> {
   return view;
 }
 
-export type TeamAction = "claim" | "epm" | "add" | "role" | "remove" | "transfer" | "grant" | "revoke";
+export type TeamAction = "claim" | "epm" | "rename" | "add" | "role" | "remove" | "transfer" | "grant" | "revoke";
 export interface TeamInput { action: TeamAction; email?: string; name?: string; role?: Role; drive?: boolean; epm?: string }
 
 export async function teamAction(c: Ctx, inp: TeamInput): Promise<{ drive?: DriveResult }> {
@@ -84,6 +84,17 @@ export async function teamAction(c: Ctx, inp: TeamInput): Promise<{ drive?: Driv
     await updateConfig(c.token, (cfg) => {
       if (!cfg.members.some((m) => m.email === me)) throw new HttpError(404, "Ask an admin to add you on the Team page first.");
       return { ...cfg, members: cfg.members.map((m) => (m.email === me ? { ...m, epm: String(inp.epm ?? "").trim().slice(0, 80) || undefined } : m)) };
+    });
+    return {};
+  }
+  if (inp.action === "rename") { // only a label: sign-in uses the email, progress uses the EP manager name in the tracker
+    const name = String(inp.name ?? "").trim().slice(0, 80);
+    if (!name) throw new HttpError(400, "Please enter a name.");
+    await updateConfig(c.token, (cfg) => {
+      const m = cfg.members.find((x) => x.email === email);
+      if (!m) throw new HttpError(404, "That person isn't on the team list any more. Refresh the page.");
+      if (!canRename(c.role, m.role, email === me)) throw new HttpError(403, "You can't change this person's name. Ask the owner.");
+      return { ...cfg, members: cfg.members.map((x) => (x.email === email ? { ...x, name } : x)) };
     });
     return {};
   }
