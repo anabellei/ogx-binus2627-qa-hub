@@ -18,7 +18,7 @@ const GUIDES: { title: string; steps: React.ReactNode[] }[] = [
     "Your Overview shows the reminder from 7 days before the deadline.", "It ticks itself off when the documents are uploaded. The app sends no notifications, so press Google Calendar on a reminder if you want one on your phone."] },
   { title: "Prepare an audit", steps: [
     <>An admin adds the audit in <Link href="/settings">Setup</Link>: name, quarter, and links to your copies of the ECB sheets.</>, <>Open <Link href="/audit">Audit</Link>, pick the EP and press Add files on each row that is due.</>,
-    "The app copies the files to a separate audit folder and links them in the ECB sheet.", "When everything is final, an admin presses Share with ECB and then Mark as submitted."] },
+    "Tick files from the hub, browse the EP's Drive folder, paste a link, or upload new files from your computer. The app saves them in a separate audit folder and links them in the ECB sheet.", "Under Monthly / APD report, fill in the dates and press Save. They go into the sheet, and dates typed in the sheet show up here.", "When everything is final, an admin presses Share with ECB and then Mark as submitted."] },
   { title: "EPs on break", steps: [
     "In the sheets, write [BREAK APD] or [BREAK RE] in front of the name.", "Break APD: the audit only asks for documents up to approval.", "Break RE: it also asks for realization documents. Finish documents are never needed.",
     "Gaps are fine for EPs on break. If the person comes back with a new account, that account is separate and has to be complete."] },

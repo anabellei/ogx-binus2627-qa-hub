@@ -20,11 +20,15 @@ export async function uploadFile(
   });
   const s = await sres.json();
   if (!sres.ok) throw new Error(s.error ?? "Could not start the upload.");
+  return { fileId: await sendFile(s.session, file, onProgress), name: s.name };
+}
 
+/** Send a file to an upload session that the server already opened. Returns the Drive file id. */
+export async function sendFile(session: string, file: File, onProgress: (fraction: number) => void): Promise<string> {
   let offset = 0;
   while (offset < file.size) {
     const end = Math.min(offset + CHUNK_SIZE, file.size);
-    const url = `/api/upload/chunk?session=${encodeURIComponent(s.session)}&start=${offset}&total=${file.size}`;
+    const url = `/api/upload/chunk?session=${encodeURIComponent(session)}&start=${offset}&total=${file.size}`;
     let attempt = 0, res: { status: number; json: any };
     for (;;) {
       try {
@@ -39,7 +43,7 @@ export async function uploadFile(
     if (res.status >= 400) throw new Error(res.json.error ?? "Upload failed.");
     offset = end;
     onProgress(offset / file.size);
-    if (res.json.done) return { fileId: res.json.fileId, name: s.name };
+    if (res.json.done) return res.json.fileId;
   }
   throw new Error("Upload ended unexpectedly.");
 }

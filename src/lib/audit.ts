@@ -214,9 +214,40 @@ export function parseMonthly(grid: Grid): MParsed {
 }
 
 export interface MSlotView { id: string; label: string; requirement?: string; mode: "copy" | "link"; status: SlotStatus; link?: string; text?: string; suggest: string[]; sharedLink?: string; folderName: string }
+/** value = the date (YYYY-MM-DD). text = what the cell says when it isn't a date we can read. */
+export interface MDateView { label: string; filled: boolean; value?: string; text?: string; formula?: boolean }
 export interface MEpView {
-  key: string; name: string; month?: string; slots: MSlotView[]; dates: { label: string; filled: boolean }[];
+  key: string; name: string; month?: string; slots: MSlotView[]; dates: MDateView[];
   filled: number; total: number; datesFilled: number; datesTotal: number;
+}
+const dateView = (label: string, c: Cell): MDateView => {
+  const value = iso(cellDate(c));
+  return { label, filled: !!value, value, text: value ? undefined : (c?.v ?? "").trim() || undefined, formula: c?.f };
+};
+
+/** YYYY-MM-DD to the sheet's day number. Null when it isn't a real, sensible date. */
+export function dateSerial(v: string): number | null {
+  const m = /^(20\d{2})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return null;
+  const t = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  return new Date(t).toISOString().slice(0, 10) === v ? Math.round((t - Date.UTC(1899, 11, 30)) / 86400000) : null;
+}
+
+/** was = what the person saw before typing. If the sheet says something else by now, nothing is written. */
+export interface DateChange { label: string; value: string; was: string }
+export function planMDates(p: MParsed, grid: Grid, row: MRow, changes: DateChange[]): { ops: CellOp[] } | { error: string } {
+  const ops: CellOp[] = [];
+  for (const x of changes) {
+    const col = p.cols.find((c) => c.kind === "date" && c.header === x.label);
+    if (!col) return { error: `The sheet no longer has a column called "${x.label}". Refresh the page.` };
+    const now = dateView(col.header, grid[row.row]?.[col.col] ?? null);
+    if (now.formula) return { error: `${x.label} is worked out by a formula in the sheet, so it can't be changed here.` };
+    if ((now.value ?? now.text ?? "") !== x.was) return { error: `Someone changed ${x.label} in the sheet in the meantime. Refresh the page to see the new date, then try again.` };
+    const serial = x.value ? dateSerial(x.value) : null;
+    if (x.value && serial === null) return { error: `${x.label}: that isn't a valid date.` };
+    ops.push({ tab: "real", row: row.row, col: col.col, kind: "date", serial });
+  }
+  return { ops };
 }
 const HANDLED = /^(break|n\/a|na$)/i;
 
@@ -235,7 +266,7 @@ export function buildMonthlyEp(p: MParsed, grid: Grid, row: MRow): MEpView {
       suggest: suggestFor(MONTHLY_SUGGESTIONS, c.header), sharedLink: top && top[1] >= 2 ? top[0] : undefined, folderName: clean(c.header),
     };
   });
-  const dates = p.cols.filter((c) => c.kind === "date").map((c) => ({ label: c.header, filled: !!cellDate(grid[row.row]?.[c.col] ?? null) }));
+  const dates = p.cols.filter((c) => c.kind === "date").map((c) => dateView(c.header, grid[row.row]?.[c.col] ?? null));
   return {
     key: row.key, name: row.name, month: row.month, slots, dates,
     filled: slots.filter((s) => s.status === "filled" || s.status === "deferred").length, total: slots.length,

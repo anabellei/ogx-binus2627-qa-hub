@@ -8,6 +8,7 @@ export interface Tab { title: string; sheetId: number; grid: Grid; merges: Merge
 export interface SheetIds { real: number; prep: number }
 
 interface ApiCell {
+  userEnteredValue?: { formulaValue?: string };
   formattedValue?: string; hyperlink?: string; note?: string;
   effectiveValue?: { boolValue?: boolean; numberValue?: number };
   textFormatRuns?: { format?: { link?: { uri?: string } } }[];
@@ -45,7 +46,7 @@ export async function readTabs(token: string, sheetId: string, specs: { prefix: 
   const wanted = specs.map((sp, i) => (found[i] ? qr(found[i]!.properties.title, sp.range) : "")).filter(Boolean);
   if (!wanted.length) return specs.map(() => null);
   const fields = encodeURIComponent(
-    "sheets(properties(sheetId),merges,data(rowData(values(formattedValue,hyperlink,note,effectiveValue(boolValue,numberValue),textFormatRuns(format(link(uri)))))))",
+    "sheets(properties(sheetId),merges,data(rowData(values(formattedValue,hyperlink,note,userEnteredValue(formulaValue),effectiveValue(boolValue,numberValue),textFormatRuns(format(link(uri)))))))",
   );
   const data = await gjson<{ sheets: ApiSheet[] }>(token, `${BASE}/${sheetId}?includeGridData=true&${wanted.join("&")}&fields=${fields}`);
   return found.map((f) => {
@@ -54,9 +55,9 @@ export async function readTabs(token: string, sheetId: string, specs: { prefix: 
     const grid: Grid = (s?.data?.[0]?.rowData ?? []).map((row) =>
       (row.values ?? []).map((c): Cell => {
         const l = c.hyperlink ?? c.textFormatRuns?.find((t) => t.format?.link?.uri)?.format?.link?.uri;
-        const b = c.effectiveValue?.boolValue, n = c.effectiveValue?.numberValue;
-        if (c.formattedValue === undefined && !l && b === undefined && !c.note) return null;
-        return { v: c.formattedValue, l, b, n, note: c.note };
+        const b = c.effectiveValue?.boolValue, n = c.effectiveValue?.numberValue, f = c.userEnteredValue?.formulaValue !== undefined || undefined;
+        if (c.formattedValue === undefined && !l && b === undefined && !c.note && !f) return null;
+        return { v: c.formattedValue, l, b, n, note: c.note, f };
       }),
     );
     const merges = (s?.merges ?? []).map((m) => ({ r1: m.startRowIndex ?? 0, r2: m.endRowIndex, c1: m.startColumnIndex ?? 0, c2: m.endColumnIndex }));
@@ -78,6 +79,10 @@ export async function writeOps(token: string, spreadsheetId: string, ids: SheetI
     const sheetId = o.tab === "real" ? ids.real : ids.prep;
     const range = { sheetId, startRowIndex: o.row, endRowIndex: o.row + 1, startColumnIndex: o.col, endColumnIndex: o.col + 1 };
     if (o.kind === "bool") return { updateCells: { range, fields: "userEnteredValue", rows: [{ values: [{ userEnteredValue: { boolValue: o.value } }] }] } };
+    // A real date, not text, so it reads the same whatever language the sheet is set to.
+    if (o.kind === "date") return { updateCells: { range, fields: "userEnteredValue,textFormatRuns,userEnteredFormat.numberFormat", rows: [{ values: [{
+      ...(o.serial === null ? {} : { userEnteredValue: { numberValue: o.serial } }), userEnteredFormat: { numberFormat: { type: "DATE", pattern: "dd/mm/yyyy" } },
+    }] }] } };
     if (o.kind === "text") return { updateCells: { range, fields: "userEnteredValue,textFormatRuns", rows: [{ values: [{ userEnteredValue: { stringValue: o.text } }] }] } };
     return {
       updateCells: {

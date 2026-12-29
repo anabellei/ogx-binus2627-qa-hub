@@ -47,6 +47,7 @@ export function applyToGrid(grid: Grid, ops: CellOp[]) {
     const prev: Cell = row[o.col];
     if (o.kind === "bool") row[o.col] = { v: o.value ? "TRUE" : "FALSE", b: o.value };
     else if (o.kind === "text") row[o.col] = { v: o.text };
+    else if (o.kind === "date") row[o.col] = o.serial === null ? null : { v: new Date(Date.UTC(1899, 11, 30) + o.serial * 86400000).toLocaleDateString("en-GB", { timeZone: "UTC" }), n: o.serial };
     else row[o.col] = { v: o.text, l: o.url, b: prev?.b };
   }
 }

@@ -4,8 +4,8 @@ import { demoAudit, applyToGrid } from "./demo";
 import { norm } from "./catalog";
 import {
   MONTHS, buildMonthlyEp, buildQuarterlyEp, findEmails, parseMonthly, parseQuarterly,
-  planMFill, planQDefer, planQFill, windowFor,
-  type AuditWindow, type MEpView, type MParsed, type MRow, type QEp, type QEpView, type QParsed,
+  planMDates, planMFill, planQDefer, planQFill, windowFor,
+  type AuditWindow, type DateChange, type MEpView, type MParsed, type MRow, type QEp, type QEpView, type QParsed,
 } from "./audit";
 import { breakKind, pairAccounts, splitTag, type BreakKind } from "./accounts";
 import { readTabs, sheetIdFromUrl, writeOps, type Tab } from "./sheets";
@@ -164,21 +164,43 @@ const auditFolder = async (token: string, a: AuditCfg) => {
 };
 const guard = (a: AuditCfg) => { if (a.submitted) throw new HttpError(403, "This audit is marked as submitted, so it is locked. Unlock it first if you really need to change something."); };
 
-export interface FillInput { auditId: string; product?: string | null; ep: string; slot: string; items?: string[]; urls?: string[] }
+export interface FillInput { auditId: string; product?: string | null; ep: string; slot: string; items?: string[]; urls?: string[]; uploads?: string[] }
+
+const slotOf = (detail: AuditEpDetail, id: string) => {
+  const slot = id.startsWith("q") ? detail.q?.blocks.flatMap((b) => b.slots).find((s) => s.id === id) : detail.m?.slots.find((s) => s.id === id);
+  if (!slot) throw new HttpError(404, "That checklist row no longer exists in the sheet. Refresh the page.");
+  return slot;
+};
+const slotFolder = async (token: string, env: AuditEnv, detail: AuditEpDetail, folderName: string) =>
+  drive.ensurePath(token, await auditFolder(token, env.audit), [sanitize(env.pc.cfg.label), sanitize(detail.name), folderName]);
+const filePrefix = (detail: AuditEpDetail) => `${shortNames([splitTag(detail.name).name])[0]}${detail.brk ? "-Break" : ""}_`;
+
+/** Open one Drive upload per new file, straight into this row's audit folder. fillSlot links them afterwards. */
+export async function startAuditUpload(token: string, user: string, inp: { auditId: string; product?: string | null; ep: string; slot: string; files: { name: string; type: string; size: number }[] }): Promise<string[]> {
+  const env = await loadAudit(token, inp.auditId, inp.product);
+  guard(env.audit);
+  const detail = await epDetail(token, inp.auditId, inp.product, inp.ep, env), slot = slotOf(detail, inp.slot);
+  if (slot.mode === "link") throw new HttpError(400, "This row links to a shared document, so files can't be uploaded here.");
+  if (DEMO) return inp.files.map(() => "demo");
+  const parent = await slotFolder(token, env, detail, slot.folderName);
+  return Promise.all(inp.files.map((f) => drive.startResumable(token, {
+    name: `${filePrefix(detail)}${f.name}`, parent, mime: f.type, size: f.size,
+    description: `Uploaded by ${user} via QA Hub on ${new Date().toISOString().slice(0, 10)}`,
+  })));
+}
 
 export async function fillSlot(token: string, inp: FillInput): Promise<AuditEpDetail> {
   const env = await loadAudit(token, inp.auditId, inp.product);
   guard(env.audit);
   const detail = await epDetail(token, inp.auditId, inp.product, inp.ep, env);
   const isQ = inp.slot.startsWith("q");
-  const slot = isQ ? detail.q?.blocks.flatMap((b) => b.slots).find((s) => s.id === inp.slot) : detail.m?.slots.find((s) => s.id === inp.slot);
-  if (!slot) throw new HttpError(404, "That checklist row no longer exists in the sheet. Refresh the page.");
+  const slot = slotOf(detail, inp.slot), uploads = [...new Set(inp.uploads ?? [])];
 
   const urls = [
     ...(inp.items ?? []).map((k) => detail.sources.find((s) => s.key === k)?.link).filter(Boolean) as string[],
     ...(inp.urls ?? []).map((u) => u.trim()).filter(Boolean),
   ];
-  if (!urls.length) throw new HttpError(400, "Pick at least one file or paste a link first.");
+  if (!urls.length && !(uploads.length && slot.mode === "copy")) throw new HttpError(400, "Pick at least one file or paste a link first.");
 
   let link: string;
   if (slot.mode === "link") {
@@ -186,9 +208,11 @@ export async function fillSlot(token: string, inp: FillInput): Promise<AuditEpDe
   } else if (DEMO) {
     link = `https://drive.google.com/drive/folders/DEMO-${slot.id}`;
   } else {
-    const dest = await drive.ensurePath(token, await auditFolder(token, env.audit), [sanitize(env.pc.cfg.label), sanitize(detail.name), slot.folderName]);
-    const prefix = `${shortNames([splitTag(detail.name).name])[0]}${detail.brk ? "-Break" : ""}_`;
-    const files: drive.DriveFile[] = [];
+    const dest = await slotFolder(token, env, detail, slot.folderName);
+    const prefix = filePrefix(detail);
+    // New uploads are already in the audit folder, so they are linked without another copy.
+    const files: drive.DriveFile[] = await Promise.all(uploads.map((id) => drive.getMeta(token, id)));
+    if (files.some((f) => !f.parents?.includes(dest))) throw new HttpError(400, "An uploaded file is no longer in the audit folder. Add it again.");
     const budget = { left: 150 };
     for (const u of urls) {
       const id = drive.driveIdFromUrl(u);
@@ -212,6 +236,20 @@ export async function fillSlot(token: string, inp: FillInput): Promise<AuditEpDe
   } else ops = planMFill(env.m.parsed!, inp.slot, link);
   await writeAudit(token, env, isQ ? "q" : "m", ops);
   return epDetail(token, inp.auditId, inp.product, inp.ep, DEMO ? undefined : await loadAudit(token, inp.auditId, inp.product));
+}
+
+/** Save dates typed in the hub into the EP's row of the monthly report sheet. */
+export async function saveDates(token: string, auditId: string, product: string | null | undefined, epKey: string, changes: DateChange[]) {
+  if (!changes.length) throw new HttpError(400, "No dates to save.");
+  const env = await loadAudit(token, auditId, product);
+  guard(env.audit);
+  const qEp = env.q.parsed?.eps.find((e) => e.key === epKey);
+  const row = qEp ? env.monthlyOf.get(qEp) : env.monthlyOnly.find((r) => r.key === epKey);
+  if (!row || !env.m.parsed || !env.m.tab) throw new HttpError(404, env.m.error ?? "This EP isn't in the monthly report sheet.");
+  const plan = planMDates(env.m.parsed, env.m.tab.grid, row, changes);
+  if ("error" in plan) throw new HttpError(409, plan.error);
+  await writeAudit(token, env, "m", plan.ops);
+  return epDetail(token, auditId, product, epKey);
 }
 
 export async function deferLater(token: string, auditId: string, product: string | null | undefined, epKey: string) {

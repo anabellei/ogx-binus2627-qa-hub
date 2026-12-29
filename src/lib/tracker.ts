@@ -7,12 +7,13 @@ import {
 } from "./types";
 
 /* ---------- Grid model (what we read from Sheets / the demo fixture) ---------- */
-export type Cell = { v?: string; l?: string; b?: boolean; n?: number; note?: string } | null;
+export type Cell = { v?: string; l?: string; b?: boolean; n?: number; note?: string; f?: boolean } | null; // f = the sheet works this cell out with a formula
 export type Grid = Cell[][];
 export type CellOp =
   | { tab: "real" | "prep"; row: number; col: number; kind: "link"; text: string; url: string }
   | { tab: "real" | "prep"; row: number; col: number; kind: "text"; text: string }
-  | { tab: "real" | "prep"; row: number; col: number; kind: "bool"; value: boolean };
+  | { tab: "real" | "prep"; row: number; col: number; kind: "bool"; value: boolean }
+  | { tab: "real" | "prep"; row: number; col: number; kind: "date"; serial: number | null }; // sheet day number, null empties the cell
 
 const cell = (g: Grid, r: number, c: number): Cell => g[r]?.[c] ?? null;
 const txt = (g: Grid, r: number, c: number) => (cell(g, r, c)?.v ?? "").replace(/\s+/g, " ").trim();

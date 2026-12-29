@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { breakKind, isPlaceholderName, pairAccounts, splitTag } from "./accounts";
-import { buildQuarterlyEp, parseMonthly, parseQuarterly, planQDefer, windowFor } from "./audit";
+import { buildQuarterlyEp, buildMonthlyEp, dateSerial, parseMonthly, parseQuarterly, planMDates, planQDefer, windowFor } from "./audit";
 import { computeEps, parseTracker, type Cell, type Grid } from "./tracker";
 import { sanitize, type AppConfig } from "./appconfig";
 import { DEFAULT_RULES } from "./catalog";
@@ -79,6 +79,22 @@ test("audit: documents the auditor marked N/A are not counted", () => {
 test("monthly rows carry the approval date", () => {
   const m = parseMonthly(auditFixture.m.grid as unknown as Grid);
   assert.equal(m.rows[0].approved?.toISOString().slice(0, 10), "2026-05-23");
+});
+
+test("dates typed in the hub land in the right cell and never overwrite someone else's change", () => {
+  const grid = copy(auditFixture.m.grid) as unknown as Grid, p = parseMonthly(grid), row = p.rows.find((r) => r.row === 8)!;
+  const label = "EP Payment Date", at = () => buildMonthlyEp(p, grid, row).dates.find((x) => x.label === label)!;
+  const plan = (value: string, was: string) => planMDates(p, grid, row, [{ label, value, was }]);
+  assert.deepEqual([dateSerial("2026-06-01"), dateSerial("2026-02-31"), dateSerial("0002-01-01")], [46174, null, null]);
+  assert.equal(at().filled, false);
+  assert.deepEqual(plan("2026-06-10", ""), { ops: [{ tab: "real", row: 8, col: 21, kind: "date", serial: 46183 }] });
+  assert.ok("error" in plan("2026-02-31", ""));
+  grid[8][21] = { v: "10 Jun" }; // text the hub can't read is shown, and may be replaced
+  assert.equal(at().text, "10 Jun"); assert.ok("ops" in plan("2026-06-10", "10 Jun"));
+  grid[8][21] = { v: "11/06/2026", n: 46184 };
+  assert.equal(at().value, "2026-06-11"); assert.ok("error" in plan("2026-06-10", "")); assert.ok("ops" in plan("", "2026-06-11"));
+  grid[8][21] = { v: "11/06/2026", n: 46184, f: true };
+  assert.ok("error" in plan("2026-06-10", "2026-06-11"));
 });
 
 test("saving Setup can't change the team list", () => {
